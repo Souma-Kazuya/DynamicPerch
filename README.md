@@ -23,6 +23,14 @@ A lightweight, Dynamic-Island-style top notch and optional glass dock for **Linu
   - **Quick Controls (`⚙`)**: 2-page control center (Volume, Brightness, Wi-Fi + network list subpage, Bluetooth + device list subpage, Mic mute, Night Light, and Do Not Disturb).
   - **KDE Connect (`⇄`)**: Live phone battery & alerts in the collapsed pill, Ring/Ping/Push Clip/Browse Files, Quick Share Text & SMS, Clear Notifications (`qdbus6`), and mini phone screen preview (`adb` / `scrcpy`).
 - **Optional Glass Dock**: Enable in **Settings → Dock** for a pinned-app dock (Bottom/Top/Left/Right) with file drop and clock.
+- **CLI Agent Prompts & Notices**: Any CLI agent or script can prompt the user right inside the notch and wait for their confirmation:
+  ```bash
+  # Interactive confirmation (exits 0 on Allow, 1 on Deny):
+  dynamic-perch --ask "Allow shell command?" --detail "rm -rf build/" --agent "CLI Agent" --options "Allow,Deny"
+
+  # Non-blocking notch popup notice:
+  dynamic-perch --notify "Build completed" --detail "All tests passed" --agent "Cargo"
+  ```
 - **File Preview & CLI Triggers**: `--preview <file>` (`Space` / `Esc` to close, `←`/`→` next file), `--search`, `--screenshot`, `--settings`.
 
 ## Dependencies (Arch Linux)

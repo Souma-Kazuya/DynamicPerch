@@ -115,6 +115,7 @@ pub enum AppEvent {
     CalendarEvents(Vec<CalEvent>),
     ToolResult(String),
     Popup(PopupKind),
+    AgentRequest(crate::agent_ipc::PendingAgentRequest),
     UpdateAvailable { version: String, url: String },
     ConfigUpdated(Box<crate::config::Config>),
     OpenSettings,

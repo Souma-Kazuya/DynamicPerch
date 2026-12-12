@@ -1,3 +1,4 @@
+mod agent_ipc;
 mod app;
 mod config;
 mod dock;
@@ -17,6 +18,13 @@ fn main() {
     if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("dynamic-perch {}", env!("CARGO_PKG_VERSION"));
         return;
+    }
+
+    if args.iter().any(|a| a == "--ask") {
+        std::process::exit(agent_ipc::send_ask_cli(&args));
+    }
+    if args.iter().any(|a| a == "--notify") {
+        std::process::exit(agent_ipc::send_notify_cli(&args));
     }
 
     let preview_file = args

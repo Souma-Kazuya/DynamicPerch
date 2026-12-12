@@ -7,6 +7,7 @@ use crate::panels::PanelId;
 pub enum Action {
     SelectTab(PanelId),
     OpenUpdate,
+    AgentChoice(usize),
     // Drop overlay choices
     DropKeepShelf,
     DropConvert,

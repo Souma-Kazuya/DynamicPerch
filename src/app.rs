@@ -1,6 +1,7 @@
 //! Main GTK4 + Layer-Shell application, state machine, popups, drag-out, and event loop.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc::Receiver;
@@ -11,6 +12,7 @@ use gtk4::prelude::*;
 use gtk4::{cairo, gdk, gio, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
+use crate::agent_ipc::{AgentReplyWire, PendingAgentRequest, is_approved_choice, to_notice};
 use crate::config::{Config, Idle, Theme, ThemePreset, load_config, save_config};
 use crate::dock::DockHandle;
 use crate::events::{AppEvent, EventSender, PopupKind};
@@ -45,6 +47,7 @@ struct IslandState {
     toast: Option<(String, Instant)>,
     active_popup: Option<(PopupKind, Instant)>,
     pending_drop: Option<Vec<PathBuf>>,
+    agent_queue: VecDeque<PendingAgentRequest>,
     update_offer: Option<(String, String)>,
     dock: DockHandle,
     layer_shell: bool,
@@ -64,7 +67,7 @@ impl IslandState {
         if self.cfg.island.paused {
             return SizeClass::Slim;
         }
-        if self.expanded || self.pending_drop.is_some() {
+        if self.expanded || self.pending_drop.is_some() || !self.agent_queue.is_empty() {
             return SizeClass::Expanded;
         }
         if let Some((kind, _)) = &self.active_popup {
@@ -212,6 +215,7 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
     }
 
     // Start background services
+    crate::agent_ipc::start_server(tx.clone());
     crate::panels::notifications::NotificationsPanel::start_listener(&tx);
     if cfg.general.clipboard_watcher {
         crate::panels::clipboard::ClipboardPanel::start_watcher(&tx);
@@ -245,6 +249,7 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
         toast: None,
         active_popup: None,
         pending_drop: None,
+        agent_queue: VecDeque::new(),
         update_offer: None,
         dock,
         layer_shell,
@@ -377,6 +382,60 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
 
             let inner = RectF::new(rect.x + sh + 16.0, rect.y + 10.0, rect.w - 2.0 * (sh + 16.0), rect.h - 22.0);
             let mut hits = Vec::new();
+
+            // CLI Agent Confirmation overlay (highest priority when queued)
+            if let Some(req) = s.agent_queue.front() {
+                let hov = |r: RectF| s.hover.is_some_and(|(x, y)| r.contains(x, y));
+                let q_badge = if s.agent_queue.len() > 1 {
+                    format!("✦ {}  (1 of {})", req.prompt.agent.to_uppercase(), s.agent_queue.len())
+                } else {
+                    format!("✦ {} — CONFIRMATION REQUIRED", req.prompt.agent.to_uppercase())
+                };
+                p.text(
+                    RectF::new(inner.x, inner.y + 4.0, inner.w, 18.0),
+                    &q_badge,
+                    TextStyle { size: 11.0, bold: true, color: theme.accent, ..Default::default() },
+                );
+                p.text(
+                    RectF::new(inner.x, inner.y + 26.0, inner.w, 40.0),
+                    &req.prompt.title,
+                    TextStyle { size: 16.0, bold: true, color: theme.text, ellipsis: false, ..Default::default() },
+                );
+
+                let detail_r = RectF::new(inner.x, inner.y + 72.0, inner.w, 84.0);
+                p.fill_round(detail_r, 10.0, theme.surface);
+                p.stroke_round(detail_r, 10.0, theme.accent.with_alpha(0x70), 1.0);
+                let detail_txt = if req.prompt.detail.is_empty() {
+                    "No extra details provided."
+                } else {
+                    &req.prompt.detail
+                };
+                p.text(
+                    detail_r.inset(12.0),
+                    detail_txt,
+                    TextStyle { size: 12.5, mono: true, color: theme.text, ellipsis: false, ..Default::default() },
+                );
+
+                let n = req.prompt.options.len().max(1) as f32;
+                let gap = 10.0;
+                let bw = ((inner.w - gap * (n - 1.0)) / n).min(180.0);
+                let total_bw = n * bw + (n - 1.0) * gap;
+                let bx0 = inner.x + (inner.w - total_bw) / 2.0;
+                let by = inner.y + inner.h - 60.0;
+                for (i, opt) in req.prompt.options.iter().enumerate() {
+                    let br = RectF::new(bx0 + i as f32 * (bw + gap), by, bw, 34.0);
+                    p.button(br, opt, i == 0, hov(br));
+                    hits.push(HitRegion { rect: br, action: Action::AgentChoice(i), drag: false });
+                }
+
+                p.text(
+                    RectF::new(inner.x, inner.y + inner.h - 20.0, inner.w, 16.0),
+                    "Enter / Y = Approve  ·  Esc / N = Deny",
+                    TextStyle { size: 10.5, color: theme.muted, align: Align::Center, ..Default::default() },
+                );
+                s.hits = hits;
+                return;
+            }
 
             // Drop choice overlay ("Keep on shelf" vs "Convert" vs "Send to Phone")
             if let Some(paths) = &s.pending_drop {
@@ -565,6 +624,16 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                             let _ = std::process::Command::new("xdg-open").arg(url).spawn();
                         }
                     }
+                    Action::AgentChoice(idx) => {
+                        if let Some(req) = s.agent_queue.pop_front() {
+                            let choice = req.prompt.options.get(idx).cloned().unwrap_or_else(|| "Cancel".into());
+                            let approved = is_approved_choice(idx, &choice);
+                            let _ = req.reply_tx.send(AgentReplyWire { approved, choice, index: idx });
+                            if s.agent_queue.is_empty() {
+                                s.set_expanded(false, &win_c);
+                            }
+                        }
+                    }
                     Action::DropKeepShelf => {
                         if let Some(paths) = s.pending_drop.take() {
                             if let Some(pos) = s.panels.iter().position(|p| p.id() == PanelId::Shelf) {
@@ -707,6 +776,28 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
         let win_c = win.clone();
         key_ctrl.connect_key_pressed(move |_, key, _code, mods| {
             let mut s = st.borrow_mut();
+            if !s.agent_queue.is_empty() {
+                let pick = if key == gdk::Key::Return || key == gdk::Key::KP_Enter || key == gdk::Key::y || key == gdk::Key::Y {
+                    Some(0usize)
+                } else if key == gdk::Key::Escape || key == gdk::Key::n || key == gdk::Key::N {
+                    let len = s.agent_queue.front().map(|r| r.prompt.options.len()).unwrap_or(2);
+                    Some(len.saturating_sub(1))
+                } else {
+                    None
+                };
+                if let Some(idx) = pick {
+                    if let Some(req) = s.agent_queue.pop_front() {
+                        let choice = req.prompt.options.get(idx).cloned().unwrap_or_else(|| "Cancel".into());
+                        let approved = is_approved_choice(idx, &choice);
+                        let _ = req.reply_tx.send(AgentReplyWire { approved, choice, index: idx });
+                        if s.agent_queue.is_empty() {
+                            s.set_expanded(false, &win_c);
+                        }
+                        area_c.queue_draw();
+                        return glib::Propagation::Stop;
+                    }
+                }
+            }
             if key == gdk::Key::Escape && !s.active_panel_mut().holds_open() {
                 s.set_expanded(false, &win_c);
                 area_c.queue_draw();
@@ -779,6 +870,22 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                 events.push(ev);
             }
             for ev in events {
+                if let AppEvent::AgentRequest(req) = ev {
+                    if req.prompt.options.is_empty() {
+                        if !s.expanded && !s.cfg.island.paused {
+                            s.active_popup = Some((to_notice(&req.prompt), Instant::now()));
+                            s.sync_target();
+                            dirty = true;
+                        }
+                    } else {
+                        s.cfg.island.paused = false;
+                        s.agent_queue.push_back(req);
+                        s.set_expanded(true, &win_c);
+                        s.sync_target();
+                        dirty = true;
+                    }
+                    continue;
+                }
                 match &ev {
                     AppEvent::StatusToast(msg) => {
                         s.toast = Some((msg.clone(), Instant::now()));
@@ -855,7 +962,7 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                         dirty = true;
                     }
                 }
-            } else if s.expanded && !s.pointer_inside && !s.active_panel_mut().holds_open() && s.pending_drop.is_none() {
+            } else if s.expanded && !s.pointer_inside && !s.active_panel_mut().holds_open() && s.pending_drop.is_none() && s.agent_queue.is_empty() {
                 if let Some(t) = s.hover_leave_at {
                     if t.elapsed() >= Duration::from_millis(s.cfg.island.collapse_delay_ms as u64) {
                         s.hover_leave_at = None;
