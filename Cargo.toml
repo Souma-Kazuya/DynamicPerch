@@ -1,0 +1,18 @@
+[package]
+name = "pixelperch-linux"
+version = "0.1.0"
+edition = "2024"
+description = "A Dynamic-Island-style top notch for Linux (Wayland & X11), reverse-engineered from PixelPerch"
+license = "MIT"
+
+[dependencies]
+gtk4 = { version = "0.11", features = ["v4_12"] }
+gtk4-layer-shell = "0.9"
+gdk-pixbuf = "0.22"
+pangocairo = "0.22"
+chrono = { version = "0.4", features = ["clock", "std"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+ureq = { version = "2", features = ["json"] }
+libc = "0.2"
