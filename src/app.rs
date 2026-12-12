@@ -1,4 +1,4 @@
-//! Main GTK4 + Layer-Shell application, state machine, animation, and event loop.
+//! Main GTK4 + Layer-Shell application, state machine, popups, drag-out, and event loop.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -11,14 +11,17 @@ use gtk4::prelude::*;
 use gtk4::{cairo, gdk, gio, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
-use crate::config::{Config, config_path, load_config, save_config};
-use crate::events::{AppEvent, EventSender};
+use crate::config::{Config, Idle, Theme, ThemePreset, load_config, save_config};
+use crate::dock::DockHandle;
+use crate::events::{AppEvent, EventSender, PopupKind};
 use crate::layout::{RectF, SizeClass, corner_radius, island_size_dip, shoulder_dip};
 use crate::panels::{Ctx, Panel, PanelId, make_panel, panel_order};
+use crate::settings_win::open_settings_window;
 use crate::ui::hit::{Action, HitRegion, drag_action, hit_test};
 use crate::ui::painter::{Align, Painter, TextStyle};
 
 struct IslandState {
+    app: gtk4::Application,
     cfg: Config,
     tx: EventSender,
     rx: Receiver<AppEvent>,
@@ -40,6 +43,10 @@ struct IslandState {
     last_win_size: (i32, i32),
     last_frame_us: i64,
     toast: Option<(String, Instant)>,
+    active_popup: Option<(PopupKind, Instant)>,
+    pending_drop: Option<Vec<PathBuf>>,
+    update_offer: Option<(String, String)>,
+    dock: DockHandle,
     layer_shell: bool,
 }
 
@@ -53,6 +60,37 @@ impl IslandState {
         (ew.ceil().max(1.0) as i32, eh.ceil().max(1.0) as i32 + top_pad)
     }
 
+    fn desired_size_class(&self) -> SizeClass {
+        if self.cfg.island.paused {
+            return SizeClass::Slim;
+        }
+        if self.expanded || self.pending_drop.is_some() {
+            return SizeClass::Expanded;
+        }
+        if let Some((kind, _)) = &self.active_popup {
+            return match kind {
+                PopupKind::Level { .. } => SizeClass::Level,
+                PopupKind::Notice { .. } => SizeClass::Popup,
+            };
+        }
+        let has_ind = self.panels.iter().any(|p| p.strip_indicator().is_some());
+        if has_ind {
+            SizeClass::Collapsed
+        } else {
+            match self.cfg.island.idle {
+                Idle::Line => SizeClass::Slim,
+                Idle::Clock | Idle::Pill => SizeClass::Collapsed,
+            }
+        }
+    }
+
+    fn sync_target(&mut self) {
+        let sc = self.desired_size_class();
+        let (tw, th) = island_size_dip(&self.cfg.island, sc);
+        self.target_w = tw;
+        self.target_h = th;
+    }
+
     fn current_rect(&self) -> RectF {
         let (fw, _) = self.frame_size();
         let y = match self.cfg.island.shape {
@@ -60,11 +98,6 @@ impl IslandState {
             crate::config::Shape::Floating => self.cfg.island.top_offset,
         };
         RectF::new((fw as f32 - self.cur_w) / 2.0, y, self.cur_w, self.cur_h)
-    }
-
-    fn target_size(&self) -> (f32, f32) {
-        let sc = if self.expanded { SizeClass::Expanded } else { SizeClass::Collapsed };
-        island_size_dip(&self.cfg.island, sc)
     }
 
     fn active_panel_mut(&mut self) -> &mut Box<dyn Panel> {
@@ -76,9 +109,12 @@ impl IslandState {
             return;
         }
         self.expanded = open;
-        let (tw, th) = self.target_size();
-        self.target_w = tw;
-        self.target_h = th;
+        if open {
+            self.active_popup = None;
+        } else {
+            self.pending_drop = None;
+        }
+        self.sync_target();
 
         if self.layer_shell {
             win.set_keyboard_mode(if open {
@@ -99,6 +135,15 @@ impl IslandState {
         }
     }
 
+    fn rebuild_panels(&mut self) {
+        let current_id = self.panels.get(self.active).map(|p| p.id());
+        let order = panel_order(&self.cfg.panels);
+        self.panels = order.iter().map(|id| make_panel(*id, &self.cfg, &self.tx)).collect();
+        self.active = current_id
+            .and_then(|id| self.panels.iter().position(|p| p.id() == id))
+            .unwrap_or(0);
+    }
+
     fn update_input_region(&self, win: &gtk4::ApplicationWindow) {
         if let Some(surf) = win.surface() {
             let r = self.current_rect();
@@ -115,16 +160,30 @@ impl IslandState {
     }
 }
 
-pub fn run(app: &gtk4::Application) {
+fn check_updates(tx: EventSender) {
+    std::thread::spawn(move || {
+        let url = "https://api.github.com/repos/Souma-Kazuya/DynamicPerch/releases/latest";
+        let Ok(resp) = ureq::get(url).set("User-Agent", "DynamicPerch").call() else { return };
+        let Ok(json) = resp.into_json::<serde_json::Value>() else { return };
+        let tag = json["tag_name"].as_str().unwrap_or("").trim_start_matches('v');
+        let html = json["html_url"].as_str().unwrap_or("https://github.com/Souma-Kazuya/DynamicPerch/releases").to_string();
+        if !tag.is_empty() && tag != env!("CARGO_PKG_VERSION") {
+            tx.send(AppEvent::UpdateAvailable { version: tag.to_string(), url: html });
+        }
+    });
+}
+
+pub fn run(app: &gtk4::Application, args: &[String]) {
     let (cfg, cfg_err) = load_config();
     if let Some(e) = cfg_err {
-        eprintln!("pixelperch-linux: {e}");
+        eprintln!("dynamic-perch: {e}");
     }
 
     let (tx, rx) = EventSender::new();
     let order = panel_order(&cfg.panels);
-    let panels: Vec<Box<dyn Panel>> = order.iter().map(|id| make_panel(*id, &cfg)).collect();
+    let panels: Vec<Box<dyn Panel>> = order.iter().map(|id| make_panel(*id, &cfg, &tx)).collect();
     let (cw, ch) = island_size_dip(&cfg.island, SizeClass::Collapsed);
+    let dock = DockHandle::new(app, cfg.clone(), tx.clone());
 
     let win = gtk4::ApplicationWindow::builder()
         .application(app)
@@ -140,11 +199,7 @@ pub fn run(app: &gtk4::Application) {
          background-color: transparent; background-image: none; box-shadow: none; border: none; }",
     );
     if let Some(display) = gdk::Display::default() {
-        gtk4::style_context_add_provider_for_display(
-            &display,
-            &provider,
-            gtk4::STYLE_PROVIDER_PRIORITY_USER,
-        );
+        gtk4::style_context_add_provider_for_display(&display, &provider, gtk4::STYLE_PROVIDER_PRIORITY_USER);
     }
 
     let layer_shell = gtk4_layer_shell::is_supported();
@@ -156,9 +211,19 @@ pub fn run(app: &gtk4::Application) {
         win.set_keyboard_mode(KeyboardMode::None);
     }
 
+    // Start background services
+    crate::panels::notifications::NotificationsPanel::start_listener(&tx);
+    if cfg.general.clipboard_watcher {
+        crate::panels::clipboard::ClipboardPanel::start_watcher(&tx);
+    }
+    if cfg.general.updates {
+        check_updates(tx.clone());
+    }
+
     let state = Rc::new(RefCell::new(IslandState {
+        app: app.clone(),
         cfg,
-        tx,
+        tx: tx.clone(),
         rx,
         panels,
         active: 0,
@@ -178,8 +243,22 @@ pub fn run(app: &gtk4::Application) {
         last_win_size: (cw.ceil() as i32, ch.ceil() as i32),
         last_frame_us: 0,
         toast: None,
+        active_popup: None,
+        pending_drop: None,
+        update_offer: None,
+        dock,
         layer_shell,
     }));
+
+    if args.iter().any(|a| a == "--settings") {
+        tx.send(AppEvent::OpenSettings);
+    }
+    if args.iter().any(|a| a == "--search") {
+        tx.send(AppEvent::OpenSearch);
+    }
+    if args.iter().any(|a| a == "--screenshot") {
+        crate::panels::tools::take_screenshot(true);
+    }
 
     let (fw, fh) = state.borrow().frame_size();
     win.set_default_size(fw, fh);
@@ -197,12 +276,11 @@ pub fn run(app: &gtk4::Application) {
             let mut s = st.borrow_mut();
             s.hits.clear();
             let rect = s.current_rect();
-            let sc = if s.expanded { SizeClass::Expanded } else { SizeClass::Collapsed };
+            let sc = s.desired_size_class();
             let rad = corner_radius(&s.cfg.island, sc);
             let sh = shoulder_dip(&s.cfg.island, sc);
             let shape = s.cfg.island.shape;
 
-            // Clear surface
             cr.set_operator(cairo::Operator::Clear);
             let _ = cr.paint();
             cr.set_operator(cairo::Operator::Over);
@@ -211,8 +289,60 @@ pub fn run(app: &gtk4::Application) {
             let p = Painter::new(cr, &theme);
             p.draw_island_shell(rect, rad, shape, sh);
 
+            // Slim thin-line mode
+            if sc == SizeClass::Slim && !s.expanded {
+                return;
+            }
+
+            // Popup state (Volume / Brightness / Notification / Reminder)
+            if !s.expanded {
+                if let Some((popup, _)) = &s.active_popup {
+                    let inner = RectF::new(rect.x + sh + 16.0, rect.y + 6.0, rect.w - 2.0 * (sh + 16.0), rect.h - 12.0);
+                    match popup {
+                        PopupKind::Level { icon, label, frac } => {
+                            p.text(
+                                RectF::new(inner.x, inner.y, 26.0, inner.h),
+                                icon,
+                                TextStyle { size: 14.0, color: theme.accent, align: Align::Center, ..Default::default() },
+                            );
+                            p.text(
+                                RectF::new(inner.x + 28.0, inner.y, 56.0, inner.h),
+                                label,
+                                TextStyle { size: 12.0, bold: true, color: theme.text, ..Default::default() },
+                            );
+                            p.progress_bar(
+                                RectF::new(inner.x + 88.0, inner.y + (inner.h - 8.0) / 2.0, inner.w - 92.0, 8.0),
+                                *frac,
+                                theme.surface,
+                                theme.accent,
+                            );
+                        }
+                        PopupKind::Notice { icon, title, body } => {
+                            p.text(
+                                RectF::new(inner.x, inner.y, 28.0, inner.h),
+                                icon,
+                                TextStyle { size: 18.0, color: theme.accent, align: Align::Center, ..Default::default() },
+                            );
+                            p.text(
+                                RectF::new(inner.x + 34.0, inner.y + 4.0, inner.w - 38.0, 20.0),
+                                title,
+                                TextStyle { size: 13.0, bold: true, color: theme.text, ..Default::default() },
+                            );
+                            p.text(
+                                RectF::new(inner.x + 34.0, inner.y + 24.0, inner.w - 38.0, 18.0),
+                                body,
+                                TextStyle { size: 11.5, color: theme.muted, ..Default::default() },
+                            );
+                        }
+                    }
+                    return;
+                }
+            }
+
             if !s.expanded || s.cur_h < 90.0 {
-                // Collapsed pill view: clock + live indicator
+                if s.cfg.island.idle == Idle::Pill && s.panels.iter().all(|pan| pan.strip_indicator().is_none()) {
+                    return;
+                }
                 let now = Local::now();
                 let time_str = now.format("%-I:%M %p").to_string();
                 let date_str = now.format("%a %d").to_string();
@@ -245,16 +375,46 @@ pub fn run(app: &gtk4::Application) {
                 return;
             }
 
-            // Expanded view: Tab strip + active panel
             let inner = RectF::new(rect.x + sh + 16.0, rect.y + 10.0, rect.w - 2.0 * (sh + 16.0), rect.h - 22.0);
-            let tab_h = 30.0;
-            let n = s.panels.len().max(1) as f32;
-            let gap = 4.0;
-            let tab_w = ((inner.w - gap * (n - 1.0)) / n).min(48.0);
-            let total_w = n * tab_w + (n - 1.0) * gap;
-            let tab_x0 = inner.x + ((inner.w - total_w) / 2.0).max(0.0);
-
             let mut hits = Vec::new();
+
+            // Drop choice overlay ("Keep on shelf" vs "Convert" vs "Send to Phone")
+            if let Some(paths) = &s.pending_drop {
+                let hov = |r: RectF| s.hover.is_some_and(|(x, y)| r.contains(x, y));
+                p.text(
+                    RectF::new(inner.x, inner.y + 20.0, inner.w, 24.0),
+                    &format!("Dropped {} file(s) — choose an action:", paths.len()),
+                    TextStyle { size: 15.0, bold: true, color: theme.text, align: Align::Center, ..Default::default() },
+                );
+                let bw = (inner.w - 24.0) / 3.0;
+                let by = inner.y + 70.0;
+                let r1 = RectF::new(inner.x, by, bw, 74.0);
+                let r2 = RectF::new(inner.x + bw + 12.0, by, bw, 74.0);
+                let r3 = RectF::new(inner.x + 2.0 * (bw + 12.0), by, bw, 74.0);
+                p.button(r1, "▤ Keep on Shelf", true, hov(r1));
+                p.button(r2, "✂ Convert", false, hov(r2));
+                p.button(r3, "⇄ Send to Phone", false, hov(r3));
+                hits.push(HitRegion { rect: r1, action: Action::DropKeepShelf, drag: false });
+                hits.push(HitRegion { rect: r2, action: Action::DropConvert, drag: false });
+                hits.push(HitRegion { rect: r3, action: Action::DropSendPhone, drag: false });
+
+                let cancel = RectF::new(inner.x + inner.w / 2.0 - 44.0, by + 96.0, 88.0, 28.0);
+                p.button(cancel, "Cancel", false, hov(cancel));
+                hits.push(HitRegion { rect: cancel, action: Action::DropCancel, drag: false });
+                s.hits = hits;
+                return;
+            }
+
+            // Expanded view: Tab strip + active panel
+            let tab_h = 30.0;
+            let update_w = if s.update_offer.is_some() { 64.0 } else { 0.0 };
+            let n = s.panels.len().max(1) as f32;
+            let gap = 3.0;
+            let avail_w = inner.w - update_w;
+            let tab_w = ((avail_w - gap * (n - 1.0)) / n).min(44.0);
+            let total_w = n * tab_w + (n - 1.0) * gap;
+            let tab_x0 = inner.x + ((avail_w - total_w) / 2.0).max(0.0);
+
             for (i, pan) in s.panels.iter().enumerate() {
                 let tr = RectF::new(tab_x0 + i as f32 * (tab_w + gap), inner.y, tab_w, tab_h);
                 let active = i == s.active;
@@ -273,7 +433,7 @@ pub fn run(app: &gtk4::Application) {
                     tr,
                     pan.id().icon(),
                     TextStyle {
-                        size: 14.0,
+                        size: 13.5,
                         bold: active,
                         color: if active { theme.accent } else { theme.muted },
                         align: Align::Center,
@@ -281,6 +441,13 @@ pub fn run(app: &gtk4::Application) {
                     },
                 );
                 hits.push(HitRegion { rect: tr, action: Action::SelectTab(pan.id()), drag: false });
+            }
+
+            if let Some((ver, _)) = &s.update_offer {
+                let ur = RectF::new(inner.x + inner.w - 60.0, inner.y + 3.0, 60.0, 24.0);
+                let hov = s.hover.is_some_and(|(x, y)| ur.contains(x, y));
+                p.button(ur, &format!("↑ v{ver}"), true, hov);
+                hits.push(HitRegion { rect: ur, action: Action::OpenUpdate, drag: false });
             }
 
             let content = RectF::new(inner.x, inner.y + tab_h + 12.0, inner.w, inner.h - tab_h - 12.0);
@@ -292,10 +459,9 @@ pub fn run(app: &gtk4::Application) {
             let active_idx = s.active;
             s.panels[active_idx].draw(&mut p, content, &mut hits, &ctx);
 
-            // Optional toast overlay
             if let Some((msg, at)) = &s.toast {
                 if at.elapsed() < Duration::from_secs(2) {
-                    let tr = RectF::new(rect.x + rect.w / 2.0 - 90.0, rect.y + rect.h - 32.0, 180.0, 22.0);
+                    let tr = RectF::new(rect.x + rect.w / 2.0 - 110.0, rect.y + rect.h - 32.0, 220.0, 22.0);
                     p.fill_round(tr, 8.0, theme.accent);
                     p.text(
                         tr,
@@ -319,7 +485,7 @@ pub fn run(app: &gtk4::Application) {
             s.pointer_inside = true;
             s.hover = Some((x as f32, y as f32));
             s.hover_leave_at = None;
-            if !s.expanded && s.hover_enter_at.is_none() {
+            if !s.expanded && !s.cfg.island.paused && s.hover_enter_at.is_none() {
                 s.hover_enter_at = Some(Instant::now());
             }
             area_c.queue_draw();
@@ -359,6 +525,22 @@ pub fn run(app: &gtk4::Application) {
     }
     area.add_controller(motion);
 
+    // Scroll wheel (Quick Controls page flip)
+    let scroll = gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::VERTICAL);
+    {
+        let st = state.clone();
+        let area_c = area.clone();
+        scroll.connect_scroll(move |_, _dx, dy| {
+            let mut s = st.borrow_mut();
+            if s.expanded && s.active_panel_mut().on_wheel(dy) {
+                area_c.queue_draw();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+    }
+    area.add_controller(scroll);
+
     // Click & Drag
     let click = gtk4::GestureClick::new();
     click.set_button(1);
@@ -370,42 +552,89 @@ pub fn run(app: &gtk4::Application) {
             area_c.grab_focus();
             let mut s = st.borrow_mut();
             if !s.expanded {
+                s.cfg.island.paused = false;
                 s.set_expanded(true, &win_c);
                 area_c.queue_draw();
                 return;
             }
             let hit = hit_test(&s.hits, x as f32, y as f32).cloned();
             if let Some(h) = hit {
-                if h.drag {
-                    s.dragging_action = Some((h.rect, h.action.clone()));
-                    let f = ((x as f32 - h.rect.x) / h.rect.w.max(1.0)).clamp(0.0, 1.0);
-                    let act = drag_action(&h.action, f);
-                    let cfg = s.cfg.clone();
-                    let tx = s.tx.clone();
-                    let hover = s.hover;
-                    let mut ctx = Ctx { cfg: &cfg, tx: &tx, hover };
-                    let idx = s.active;
-                    s.panels[idx].on_action(&act, &mut ctx);
-                } else if let Action::SelectTab(id) = h.action {
-                    if let Some(pos) = s.panels.iter().position(|p| p.id() == id) {
-                        if pos != s.active {
-                            let cfg = s.cfg.clone();
-                            let tx = s.tx.clone();
-                            let hover = s.hover;
-                            let mut ctx = Ctx { cfg: &cfg, tx: &tx, hover };
-                            let old = s.active;
-                            s.panels[old].on_close(&mut ctx);
-                            s.active = pos;
-                            s.panels[pos].on_open(&mut ctx);
+                match h.action {
+                    Action::OpenUpdate => {
+                        if let Some((_, url)) = &s.update_offer {
+                            let _ = std::process::Command::new("xdg-open").arg(url).spawn();
                         }
                     }
-                } else {
-                    let cfg = s.cfg.clone();
-                    let tx = s.tx.clone();
-                    let hover = s.hover;
-                    let mut ctx = Ctx { cfg: &cfg, tx: &tx, hover };
-                    let idx = s.active;
-                    s.panels[idx].on_action(&h.action, &mut ctx);
+                    Action::DropKeepShelf => {
+                        if let Some(paths) = s.pending_drop.take() {
+                            if let Some(pos) = s.panels.iter().position(|p| p.id() == PanelId::Shelf) {
+                                s.active = pos;
+                                let cfg = s.cfg.clone();
+                                let tx = s.tx.clone();
+                                let hover = s.hover;
+                                let mut ctx = Ctx { cfg: &cfg, tx: &tx, hover };
+                                s.panels[pos].on_files_dropped(paths, &mut ctx);
+                            }
+                        }
+                    }
+                    Action::DropConvert => {
+                        if let Some(paths) = s.pending_drop.take() {
+                            if let Some(pos) = s.panels.iter().position(|p| p.id() == PanelId::Tools) {
+                                s.active = pos;
+                                let cfg = s.cfg.clone();
+                                let tx = s.tx.clone();
+                                let hover = s.hover;
+                                let mut ctx = Ctx { cfg: &cfg, tx: &tx, hover };
+                                s.panels[pos].on_files_dropped(paths, &mut ctx);
+                            }
+                        }
+                    }
+                    Action::DropSendPhone => {
+                        if let Some(paths) = s.pending_drop.take() {
+                            for p in paths {
+                                let _ = std::process::Command::new("kdeconnect-cli").arg("--share").arg(p).spawn();
+                            }
+                            s.toast = Some(("Sent to KDE Connect".into(), Instant::now()));
+                            s.set_expanded(false, &win_c);
+                        }
+                    }
+                    Action::DropCancel => {
+                        s.pending_drop = None;
+                        s.set_expanded(false, &win_c);
+                    }
+                    Action::SelectTab(id) => {
+                        if let Some(pos) = s.panels.iter().position(|p| p.id() == id) {
+                            if pos != s.active {
+                                let cfg = s.cfg.clone();
+                                let tx = s.tx.clone();
+                                let hover = s.hover;
+                                let mut ctx = Ctx { cfg: &cfg, tx: &tx, hover };
+                                let old = s.active;
+                                s.panels[old].on_close(&mut ctx);
+                                s.active = pos;
+                                s.panels[pos].on_open(&mut ctx);
+                            }
+                        }
+                    }
+                    _ if h.drag => {
+                        s.dragging_action = Some((h.rect, h.action.clone()));
+                        let f = ((x as f32 - h.rect.x) / h.rect.w.max(1.0)).clamp(0.0, 1.0);
+                        let act = drag_action(&h.action, f);
+                        let cfg = s.cfg.clone();
+                        let tx = s.tx.clone();
+                        let hover = s.hover;
+                        let mut ctx = Ctx { cfg: &cfg, tx: &tx, hover };
+                        let idx = s.active;
+                        s.panels[idx].on_action(&act, &mut ctx);
+                    }
+                    _ => {
+                        let cfg = s.cfg.clone();
+                        let tx = s.tx.clone();
+                        let hover = s.hover;
+                        let mut ctx = Ctx { cfg: &cfg, tx: &tx, hover };
+                        let idx = s.active;
+                        s.panels[idx].on_action(&h.action, &mut ctx);
+                    }
                 }
                 area_c.queue_draw();
             }
@@ -419,7 +648,7 @@ pub fn run(app: &gtk4::Application) {
     }
     area.add_controller(click);
 
-    // Right-click menu (Quit / Reload Config)
+    // Right-click menu
     let rclick = gtk4::GestureClick::new();
     rclick.set_button(3);
     {
@@ -428,16 +657,24 @@ pub fn run(app: &gtk4::Application) {
         let area_c = area.clone();
         rclick.connect_pressed(move |_, _n, x, y| {
             let menu = gio::Menu::new();
-            menu.append(Some("Settings (config.toml)"), Some("app.settings"));
+            menu.append(Some("Settings"), Some("app.settings"));
+            menu.append(Some("Pause / Resume Notch"), Some("app.pause"));
             menu.append(Some("Reload Config"), Some("app.reload"));
             menu.append(Some("Quit Dynamic Perch"), Some("app.quit"));
 
             let act_settings = gio::SimpleAction::new("settings", None);
-            act_settings.connect_activate(|_, _| {
-                let p = config_path();
-                let _ = std::process::Command::new("xdg-open").arg(p).spawn();
+            let st_s = st.clone();
+            act_settings.connect_activate(move |_, _| {
+                st_s.borrow().tx.send(AppEvent::OpenSettings);
             });
             app_c.add_action(&act_settings);
+
+            let act_pause = gio::SimpleAction::new("pause", None);
+            let st_p = st.clone();
+            act_pause.connect_activate(move |_, _| {
+                st_p.borrow().tx.send(AppEvent::TogglePause);
+            });
+            app_c.add_action(&act_pause);
 
             let act_quit = gio::SimpleAction::new("quit", None);
             let app_q = app_c.clone();
@@ -449,7 +686,7 @@ pub fn run(app: &gtk4::Application) {
             let area_r = area_c.clone();
             act_reload.connect_activate(move |_, _| {
                 let (cfg, _) = load_config();
-                st_r.borrow_mut().cfg = cfg;
+                st_r.borrow().tx.send(AppEvent::ConfigUpdated(Box::new(cfg)));
                 area_r.queue_draw();
             });
             app_c.add_action(&act_reload);
@@ -468,7 +705,7 @@ pub fn run(app: &gtk4::Application) {
         let st = state.clone();
         let area_c = area.clone();
         let win_c = win.clone();
-        key_ctrl.connect_key_pressed(move |_, key, _code, _mods| {
+        key_ctrl.connect_key_pressed(move |_, key, _code, mods| {
             let mut s = st.borrow_mut();
             if key == gdk::Key::Escape && !s.active_panel_mut().holds_open() {
                 s.set_expanded(false, &win_c);
@@ -481,7 +718,7 @@ pub fn run(app: &gtk4::Application) {
             let hover = s.hover;
             let mut ctx = Ctx { cfg: &cfg, tx: &tx, hover };
             let idx = s.active;
-            if s.panels[idx].on_key(key, ch, &mut ctx) {
+            if s.panels[idx].on_key(key, ch, mods, &mut ctx) {
                 area_c.queue_draw();
                 return glib::Propagation::Stop;
             }
@@ -490,7 +727,7 @@ pub fn run(app: &gtk4::Application) {
     }
     area.add_controller(key_ctrl);
 
-    // Drag & Drop File Shelf
+    // Drag & Drop onto the notch -> Drop choice ("Keep on shelf" / "Convert" / "Send to Phone")
     let drop_target = gtk4::DropTarget::new(gio::File::static_type(), gdk::DragAction::COPY);
     {
         let st = state.clone();
@@ -500,17 +737,10 @@ pub fn run(app: &gtk4::Application) {
             if let Ok(file) = val.get::<gio::File>() {
                 if let Some(path) = file.path() {
                     let mut s = st.borrow_mut();
-                    if let Some(pos) = s.panels.iter().position(|p| p.id() == PanelId::Shelf) {
-                        s.active = pos;
-                        s.set_expanded(true, &win_c);
-                        let cfg = s.cfg.clone();
-                        let tx = s.tx.clone();
-                        let hover = s.hover;
-                        let mut ctx = Ctx { cfg: &cfg, tx: &tx, hover };
-                        s.panels[pos].on_files_dropped(vec![PathBuf::from(path)], &mut ctx);
-                        area_c.queue_draw();
-                        return true;
-                    }
+                    s.pending_drop = Some(vec![PathBuf::from(path)]);
+                    s.set_expanded(true, &win_c);
+                    area_c.queue_draw();
+                    return true;
                 }
             }
             false
@@ -534,6 +764,15 @@ pub fn run(app: &gtk4::Application) {
 
             let mut dirty = false;
 
+            // Expire popup after 2.8 seconds
+            if let Some((_, at)) = &s.active_popup {
+                if at.elapsed() >= Duration::from_millis(2800) {
+                    s.active_popup = None;
+                    s.sync_target();
+                    dirty = true;
+                }
+            }
+
             // Drain background events
             let mut events = Vec::new();
             while let Ok(ev) = s.rx.try_recv() {
@@ -545,10 +784,53 @@ pub fn run(app: &gtk4::Application) {
                         s.toast = Some((msg.clone(), Instant::now()));
                         dirty = true;
                     }
+                    AppEvent::Popup(kind) => {
+                        if !s.expanded && !s.cfg.island.paused {
+                            s.active_popup = Some((kind.clone(), Instant::now()));
+                            s.sync_target();
+                            dirty = true;
+                        }
+                    }
                     AppEvent::SetWeatherPlace(place) => {
                         s.cfg.weather_place = place.clone();
                         save_config(&s.cfg);
                         s.toast = Some((format!("Location saved: {place}"), Instant::now()));
+                        dirty = true;
+                    }
+                    AppEvent::UpdateAvailable { version, url } => {
+                        s.update_offer = Some((version.clone(), url.clone()));
+                        dirty = true;
+                    }
+                    AppEvent::WallpaperApplied(_) => {
+                        if s.cfg.theme.preset == ThemePreset::Wallpaper {
+                            s.cfg.theme = Theme::from_preset(ThemePreset::Wallpaper);
+                            save_config(&s.cfg);
+                            dirty = true;
+                        }
+                    }
+                    AppEvent::ConfigUpdated(new_cfg) => {
+                        s.cfg = *new_cfg.clone();
+                        s.rebuild_panels();
+                        s.dock.update_config(s.cfg.clone());
+                        s.sync_target();
+                        dirty = true;
+                    }
+                    AppEvent::OpenSettings => {
+                        open_settings_window(&s.app, s.cfg.clone(), s.tx.clone());
+                    }
+                    AppEvent::OpenSearch => {
+                        if let Some(pos) = s.panels.iter().position(|p| p.id() == PanelId::Search) {
+                            s.active = pos;
+                            s.set_expanded(true, &win_c);
+                            dirty = true;
+                        }
+                    }
+                    AppEvent::TogglePause => {
+                        s.cfg.island.paused = !s.cfg.island.paused;
+                        if s.cfg.island.paused {
+                            s.set_expanded(false, &win_c);
+                        }
+                        s.sync_target();
                         dirty = true;
                     }
                     _ => {}
@@ -565,7 +847,7 @@ pub fn run(app: &gtk4::Application) {
             }
 
             // Hover-to-open
-            if !s.expanded {
+            if !s.expanded && !s.cfg.island.paused {
                 if let Some(t) = s.hover_enter_at {
                     if t.elapsed() >= Duration::from_millis(s.cfg.island.hover_delay_ms as u64) {
                         s.hover_enter_at = None;
@@ -573,7 +855,7 @@ pub fn run(app: &gtk4::Application) {
                         dirty = true;
                     }
                 }
-            } else if !s.pointer_inside && !s.active_panel_mut().holds_open() {
+            } else if s.expanded && !s.pointer_inside && !s.active_panel_mut().holds_open() && s.pending_drop.is_none() {
                 if let Some(t) = s.hover_leave_at {
                     if t.elapsed() >= Duration::from_millis(s.cfg.island.collapse_delay_ms as u64) {
                         s.hover_leave_at = None;
@@ -583,7 +865,7 @@ pub fn run(app: &gtk4::Application) {
                 }
             }
 
-            // Critically damped spring integration (stiffness = 280, damping = 2 * sqrt(280) ≈ 33.5)
+            // Critically damped spring integration
             let stiffness = 280.0f32;
             let damping = 32.0f32;
             let dw = s.target_w - s.cur_w;
@@ -616,22 +898,83 @@ pub fn run(app: &gtk4::Application) {
         });
     }
 
-    // 1-second background tick for clock, reminders, timer, MPRIS, and KDE Connect
+    // 1-second background tick for clock, reminders, timer, screen time, MPRIS, KDE Connect, and Level popups
     {
         let st = state.clone();
         let area_c = area.clone();
-        let mut kde_ticks = 0u32;
+        let mut ticks = 0u32;
+        let last_vol = std::sync::Arc::new(std::sync::Mutex::new(None::<(f32, bool)>));
+        let last_caps = std::sync::Arc::new(std::sync::Mutex::new(None::<bool>));
         crate::panels::kdeconnect::KdeConnectPanel::poll_once(&st.borrow().tx);
         glib::timeout_add_local(Duration::from_secs(1), move || {
             let mut s = st.borrow_mut();
+            let tx = s.tx.clone();
+            let st_enabled = s.cfg.general.screentime_enabled;
             for pan in &mut s.panels {
+                if pan.id() == PanelId::ScreenTime && !st_enabled {
+                    continue;
+                }
                 pan.tick_1s();
             }
-            crate::panels::music::MusicPanel::poll_once(&s.tx);
-            kde_ticks = kde_ticks.wrapping_add(1);
-            if kde_ticks % 10 == 0 {
-                crate::panels::kdeconnect::KdeConnectPanel::poll_once(&s.tx);
+            crate::panels::music::MusicPanel::poll_once(&tx);
+
+            // Check Caps Lock & Volume changes for Level popups
+            let lv = last_vol.clone();
+            let lc = last_caps.clone();
+            let tx_p = tx.clone();
+            std::thread::spawn(move || {
+                if let Ok(out) = std::process::Command::new("wpctl").args(["get-volume", "@DEFAULT_AUDIO_SINK@"]).output() {
+                    if out.status.success() {
+                        let txt = String::from_utf8_lossy(&out.stdout);
+                        let muted = txt.contains("[MUTED]");
+                        if let Some(v) = txt.split_whitespace().nth(1).and_then(|x| x.parse::<f32>().ok()) {
+                            let cur = (v.clamp(0.0, 1.0), muted);
+                            if let Ok(mut prev) = lv.lock() {
+                                if let Some(p) = *prev {
+                                    if (p.0 - cur.0).abs() > 0.01 || p.1 != cur.1 {
+                                        tx_p.send(AppEvent::Popup(PopupKind::Level {
+                                            icon: if cur.1 { "🔇".into() } else { "🔊".into() },
+                                            label: if cur.1 { "Muted".into() } else { format!("{:.0}%", cur.0 * 100.0) },
+                                            frac: cur.0,
+                                        }));
+                                    }
+                                }
+                                *prev = Some(cur);
+                            }
+                        }
+                    }
+                }
+                if let Ok(entries) = std::fs::read_dir("/sys/class/leds") {
+                    for e in entries.flatten() {
+                        let name = e.file_name().to_string_lossy().to_string();
+                        if name.contains("capslock") {
+                            if let Ok(b) = std::fs::read_to_string(e.path().join("brightness")) {
+                                let on = b.trim() == "1";
+                                if let Ok(mut prev) = lc.lock() {
+                                    if prev.is_some_and(|p| p != on) {
+                                        tx_p.send(AppEvent::Popup(PopupKind::Level {
+                                            icon: "⇪".into(),
+                                            label: if on { "Caps On".into() } else { "Caps Off".into() },
+                                            frac: if on { 1.0 } else { 0.0 },
+                                        }));
+                                    }
+                                    *prev = Some(on);
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+            });
+
+            ticks = ticks.wrapping_add(1);
+            if ticks % 10 == 0 {
+                crate::panels::kdeconnect::KdeConnectPanel::poll_once(&tx);
             }
+            if ticks % 600 == 0 && s.cfg.general.updates {
+                check_updates(tx.clone());
+            }
+            s.sync_target();
             std::mem::drop(s);
             area_c.queue_draw();
             glib::ControlFlow::Continue

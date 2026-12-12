@@ -411,7 +411,7 @@ impl Panel for WidgetsPanel {
         false
     }
 
-    fn on_key(&mut self, key: gdk::Key, ch: Option<char>, ctx: &mut Ctx) -> bool {
+    fn on_key(&mut self, key: gdk::Key, ch: Option<char>, _mods: gdk::ModifierType, ctx: &mut Ctx) -> bool {
         if !self.editing_place {
             return false;
         }

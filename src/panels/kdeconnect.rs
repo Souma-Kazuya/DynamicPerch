@@ -519,7 +519,7 @@ impl Panel for KdeConnectPanel {
         }
     }
 
-    fn on_key(&mut self, key: gdk::Key, ch: Option<char>, ctx: &mut Ctx) -> bool {
+    fn on_key(&mut self, key: gdk::Key, ch: Option<char>, _mods: gdk::ModifierType, ctx: &mut Ctx) -> bool {
         if key == gdk::Key::BackSpace {
             self.input.pop();
             return true;

@@ -1,11 +1,15 @@
 mod app;
 mod config;
+mod dock;
 mod events;
 mod kept;
 mod layout;
 mod panels;
+mod preview;
+mod settings_win;
 mod ui;
 
+use std::path::PathBuf;
 use gtk4::prelude::*;
 
 fn main() {
@@ -15,12 +19,22 @@ fn main() {
         return;
     }
 
+    let preview_file = args
+        .windows(2)
+        .find(|w| w[0] == "--preview")
+        .map(|w| PathBuf::from(&w[1]));
+
     let application = gtk4::Application::builder()
         .application_id("org.dynamicperch.linux")
         .build();
 
-    application.connect_activate(|app| {
-        app::run(app);
+    let args_c = args.clone();
+    application.connect_activate(move |app| {
+        if let Some(p) = &preview_file {
+            preview::open_preview(app, p.clone());
+            return;
+        }
+        app::run(app, &args_c);
     });
 
     application.run();

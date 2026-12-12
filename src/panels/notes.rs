@@ -71,7 +71,7 @@ impl Panel for NotesPanel {
         false
     }
 
-    fn on_key(&mut self, key: gdk::Key, ch: Option<char>, _ctx: &mut Ctx) -> bool {
+    fn on_key(&mut self, key: gdk::Key, ch: Option<char>, _mods: gdk::ModifierType, _ctx: &mut Ctx) -> bool {
         if key == gdk::Key::BackSpace {
             self.text.pop();
             self.save();

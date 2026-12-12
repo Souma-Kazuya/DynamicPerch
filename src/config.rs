@@ -1,4 +1,4 @@
-//! Configuration: types, defaults, and XDG TOML loading (`~/.config/pixelperch/config.toml`).
+//! Configuration: types, theme presets, wallpaper color extraction, and TOML persistence.
 
 use std::path::PathBuf;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -71,6 +71,90 @@ pub enum Idle {
     Pill,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize, Serialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemePreset {
+    #[default]
+    Crimson,
+    Midnight,
+    Forest,
+    Amber,
+    Wallpaper,
+    Custom,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize, Serialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum DockEdge {
+    #[default]
+    Bottom,
+    Top,
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize, Serialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum DockHide {
+    #[default]
+    Never,
+    Maximized,
+    Always,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct GeneralCfg {
+    pub updates: bool,
+    pub synced_lyrics: bool,
+    pub calendar_alert_10m: bool,
+    pub daily_wallpaper: bool,
+    pub screentime_enabled: bool,
+    pub clipboard_watcher: bool,
+}
+
+impl Default for GeneralCfg {
+    fn default() -> Self {
+        Self {
+            updates: true,
+            synced_lyrics: false,
+            calendar_alert_10m: true,
+            daily_wallpaper: false,
+            screentime_enabled: true,
+            clipboard_watcher: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct DockCfg {
+    pub enabled: bool,
+    pub edge: DockEdge,
+    pub hide: DockHide,
+    pub floating: bool,
+    pub show_clock: bool,
+    pub pins: Vec<String>,
+}
+
+impl Default for DockCfg {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            edge: DockEdge::Bottom,
+            hide: DockHide::Never,
+            floating: true,
+            show_clock: true,
+            pins: vec![
+                "firefox.desktop".into(),
+                "org.kde.dolphin.desktop".into(),
+                "org.kde.konsole.desktop".into(),
+                "alacritty.desktop".into(),
+            ],
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct IslandCfg {
@@ -88,6 +172,7 @@ pub struct IslandCfg {
     pub slim_w: f32,
     pub slim_h: f32,
     pub solid: bool,
+    pub paused: bool,
 }
 
 impl Default for IslandCfg {
@@ -96,8 +181,8 @@ impl Default for IslandCfg {
             shape: Shape::Hanging,
             collapsed_w: 230.0,
             collapsed_h: 32.0,
-            expanded_w: 620.0,
-            expanded_h: 280.0,
+            expanded_w: 650.0,
+            expanded_h: 290.0,
             radius_collapsed: 16.0,
             radius_expanded: 24.0,
             top_offset: 8.0,
@@ -107,6 +192,7 @@ impl Default for IslandCfg {
             slim_w: 140.0,
             slim_h: 4.0,
             solid: false,
+            paused: false,
         }
     }
 }
@@ -114,6 +200,7 @@ impl Default for IslandCfg {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Theme {
+    pub preset: ThemePreset,
     pub bg: Rgba,
     pub surface: Rgba,
     pub surface_hover: Rgba,
@@ -125,9 +212,59 @@ pub struct Theme {
     pub warn: Rgba,
 }
 
+impl Theme {
+    pub fn from_preset(preset: ThemePreset) -> Self {
+        match preset {
+            ThemePreset::Crimson | ThemePreset::Custom => Self::default(),
+            ThemePreset::Midnight => Self {
+                preset,
+                bg: Rgba(0x11, 0x13, 0x18, 0xEC),
+                surface: Rgba(0x22, 0x26, 0x31, 0xCC),
+                surface_hover: Rgba(0x2E, 0x34, 0x44, 0xE6),
+                border: Rgba(0xFF, 0xFF, 0xFF, 0x1E),
+                text: Rgba(0xF5, 0xF7, 0xFA, 0xFF),
+                muted: Rgba(0x9A, 0xA3, 0xB2, 0xFF),
+                accent: Rgba(0x6C, 0x9E, 0xFF, 0xFF),
+                ok: Rgba(0x4A, 0xDE, 0x80, 0xFF),
+                warn: Rgba(0xFB, 0xBF, 0x24, 0xFF),
+            },
+            ThemePreset::Forest => Self {
+                preset,
+                bg: Rgba(0x0B, 0x16, 0x11, 0xEC),
+                surface: Rgba(0x16, 0x29, 0x20, 0xCC),
+                surface_hover: Rgba(0x1F, 0x38, 0x2C, 0xE6),
+                border: Rgba(0x6E, 0xE7, 0xB7, 0x28),
+                text: Rgba(0xF2, 0xFA, 0xF6, 0xFF),
+                muted: Rgba(0x94, 0xB8, 0xA6, 0xFF),
+                accent: Rgba(0x10, 0xB9, 0x81, 0xFF),
+                ok: Rgba(0x4A, 0xDE, 0x80, 0xFF),
+                warn: Rgba(0xFB, 0xBF, 0x24, 0xFF),
+            },
+            ThemePreset::Amber => Self {
+                preset,
+                bg: Rgba(0x17, 0x11, 0x09, 0xEC),
+                surface: Rgba(0x2B, 0x20, 0x12, 0xCC),
+                surface_hover: Rgba(0x3B, 0x2C, 0x19, 0xE6),
+                border: Rgba(0xFB, 0xBF, 0x24, 0x28),
+                text: Rgba(0xFA, 0xF6, 0xEE, 0xFF),
+                muted: Rgba(0xBD, 0xA8, 0x8C, 0xFF),
+                accent: Rgba(0xF5, 0x9E, 0x0B, 0xFF),
+                ok: Rgba(0x4A, 0xDE, 0x80, 0xFF),
+                warn: Rgba(0xFB, 0xBF, 0x24, 0xFF),
+            },
+            ThemePreset::Wallpaper => extract_wallpaper_theme().unwrap_or_else(|| {
+                let mut t = Self::default();
+                t.preset = ThemePreset::Wallpaper;
+                t
+            }),
+        }
+    }
+}
+
 impl Default for Theme {
     fn default() -> Self {
         Self {
+            preset: ThemePreset::Crimson,
             bg: Rgba(0x16, 0x0B, 0x0F, 0xEC),
             surface: Rgba(0x2A, 0x14, 0x1B, 0xCC),
             surface_hover: Rgba(0x3B, 0x1C, 0x26, 0xE6),
@@ -141,10 +278,96 @@ impl Default for Theme {
     }
 }
 
+pub fn extract_wallpaper_theme() -> Option<Theme> {
+    let path = detect_current_wallpaper()?;
+    let pb = gdk_pixbuf::Pixbuf::from_file_at_scale(&path, 32, 32, false).ok()?;
+    let pixels = pb.read_pixel_bytes();
+    let n_ch = pb.n_channels() as usize;
+    if n_ch < 3 || pixels.is_empty() {
+        return None;
+    }
+    let mut sum_r = 0u64;
+    let mut sum_g = 0u64;
+    let mut sum_b = 0u64;
+    let mut count = 0u64;
+    let mut best_sat = 0i32;
+    let mut best_rgb = (225u8, 29u8, 72u8);
+
+    for chunk in pixels.chunks_exact(n_ch) {
+        let (r, g, b) = (chunk[0], chunk[1], chunk[2]);
+        sum_r += r as u64;
+        sum_g += g as u64;
+        sum_b += b as u64;
+        count += 1;
+        let maxc = r.max(g).max(b) as i32;
+        let minc = r.min(g).min(b) as i32;
+        let sat = maxc - minc;
+        if sat > best_sat && maxc > 70 {
+            best_sat = sat;
+            best_rgb = (r, g, b);
+        }
+    }
+    if count == 0 {
+        return None;
+    }
+    let avg_r = ((sum_r / count) as f32 * 0.16).clamp(10.0, 32.0) as u8;
+    let avg_g = ((sum_g / count) as f32 * 0.16).clamp(10.0, 32.0) as u8;
+    let avg_b = ((sum_b / count) as f32 * 0.16).clamp(12.0, 36.0) as u8;
+    let (ar, ag, ab) = best_rgb;
+    Some(Theme {
+        preset: ThemePreset::Wallpaper,
+        bg: Rgba(avg_r, avg_g, avg_b, 0xEC),
+        surface: Rgba(avg_r.saturating_add(18), avg_g.saturating_add(18), avg_b.saturating_add(20), 0xCC),
+        surface_hover: Rgba(avg_r.saturating_add(30), avg_g.saturating_add(30), avg_b.saturating_add(34), 0xE6),
+        border: Rgba(ar, ag, ab, 0x45),
+        text: Rgba(0xFA, 0xF7, 0xF8, 0xFF),
+        muted: Rgba(0xAD, 0xA8, 0xB4, 0xFF),
+        accent: Rgba(ar.max(80), ag.max(80), ab.max(80), 0xFF),
+        ok: Rgba(0x4A, 0xDE, 0x80, 0xFF),
+        warn: Rgba(0xFB, 0xBF, 0x24, 0xFF),
+    })
+}
+
+fn detect_current_wallpaper() -> Option<PathBuf> {
+    if let Some(home) = std::env::var_os("HOME") {
+        let kde_cfg = PathBuf::from(&home).join(".config/plasma-org.kde.plasma.desktop-appletsrc");
+        if let Ok(txt) = std::fs::read_to_string(kde_cfg) {
+            for line in txt.lines() {
+                if let Some(v) = line.trim().strip_prefix("Image=") {
+                    let clean = v.strip_prefix("file://").unwrap_or(v).trim();
+                    let p = PathBuf::from(clean);
+                    if p.exists() {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(out) = std::process::Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.background", "picture-uri-dark"])
+        .output()
+    {
+        let s = String::from_utf8_lossy(&out.stdout).trim().trim_matches('\'').to_string();
+        let clean = s.strip_prefix("file://").unwrap_or(&s);
+        let p = PathBuf::from(clean);
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    None
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct AiLink {
     pub name: String,
     pub url: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct CalendarFeed {
+    pub name: String,
+    pub url: String,
+    pub color: Rgba,
 }
 
 pub fn default_panels() -> Vec<String> {
@@ -156,9 +379,12 @@ pub fn default_panels() -> Vec<String> {
         "notes",
         "shelf",
         "widgets",
+        "wallpapers",
         "tools",
         "taskmgr",
+        "screentime",
         "clipboard",
+        "notifications",
         "controls",
         "kdeconnect",
     ]
@@ -179,20 +405,26 @@ pub fn default_ai_links() -> Vec<AiLink> {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Config {
+    pub general: GeneralCfg,
     pub island: IslandCfg,
     pub theme: Theme,
+    pub dock: DockCfg,
     pub panels: Vec<String>,
     pub ai: Vec<AiLink>,
+    pub calendars: Vec<CalendarFeed>,
     pub weather_place: String,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
+            general: GeneralCfg::default(),
             island: IslandCfg::default(),
             theme: Theme::default(),
+            dock: DockCfg::default(),
             panels: default_panels(),
             ai: default_ai_links(),
+            calendars: Vec::new(),
             weather_place: "auto".into(),
         }
     }
@@ -223,12 +455,7 @@ pub fn load_config() -> (Config, Option<String>) {
     let path = config_path();
     if !path.exists() {
         let cfg = Config::default();
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if let Ok(text) = toml::to_string_pretty(&cfg) {
-            let _ = std::fs::write(&path, text);
-        }
+        save_config(&cfg);
         return (cfg, None);
     }
     match std::fs::read_to_string(&path) {

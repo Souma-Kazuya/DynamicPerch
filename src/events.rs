@@ -1,5 +1,6 @@
 //! Cross-thread events delivered to the GTK4 main loop.
 
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 #[derive(Debug, Clone)]
@@ -11,6 +12,12 @@ pub struct MediaState {
     pub position_sec: f64,
     pub length_sec: f64,
     pub art_url: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct LyricLine {
+    pub sec: f64,
+    pub text: String,
 }
 
 #[derive(Debug, Clone)]
@@ -40,9 +47,15 @@ pub struct WeatherReport {
 pub struct ControlsState {
     pub volume: f32,
     pub muted: bool,
+    pub mic_muted: bool,
     pub brightness: Option<u8>,
     pub wifi_on: Option<bool>,
+    pub wifi_ssid: String,
+    pub wifi_networks: Vec<String>,
     pub bt_on: Option<bool>,
+    pub bt_devices: Vec<(String, String, bool)>, // (mac, name, connected)
+    pub night_light: bool,
+    pub dnd: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -54,10 +67,43 @@ pub struct KdeDevice {
     pub notifications: Vec<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct NotifEntry {
+    pub id: u64,
+    pub app: String,
+    pub summary: String,
+    pub body: String,
+    pub time: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct WallEntry {
+    pub title: String,
+    pub thumb_url: String,
+    pub full_url: String,
+    pub thumb_bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CalEvent {
+    pub date_ymd: String,
+    pub time_hm: String,
+    pub summary: String,
+    pub start_epoch: i64,
+    pub feed_idx: usize,
+}
+
+#[derive(Debug, Clone)]
+pub enum PopupKind {
+    Level { icon: String, label: String, frac: f32 },
+    Notice { icon: String, title: String, body: String },
+}
+
 #[derive(Debug)]
 pub enum AppEvent {
     Media(Option<MediaState>),
     MediaArt { url: String, bytes: Vec<u8> },
+    Lyrics { key: (String, String), lines: Vec<LyricLine> },
     KdeConnect(Vec<KdeDevice>),
     KdeScreenShot(Vec<u8>),
     Stats(SystemStats),
@@ -65,6 +111,18 @@ pub enum AppEvent {
     SetWeatherPlace(String),
     Controls(ControlsState),
     ClipboardText(String),
+    ClipboardImage(PathBuf),
+    NotificationNew(NotifEntry),
+    WallpapersLoaded { section: String, items: Vec<WallEntry> },
+    WallpaperApplied(String),
+    CalendarEvents(Vec<CalEvent>),
+    ToolResult(String),
+    Popup(PopupKind),
+    UpdateAvailable { version: String, url: String },
+    ConfigUpdated(Box<crate::config::Config>),
+    OpenSettings,
+    OpenSearch,
+    TogglePause,
     StatusToast(String),
     Redraw,
 }

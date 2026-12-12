@@ -1,0 +1,307 @@
+//! Native GTK4 Settings window covering General, Appearance, Tabs, Calendar, Dock, and Data.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gtk4::prelude::*;
+
+use crate::config::{CalendarFeed, Config, DockEdge, Idle, Rgba, Shape, Theme, ThemePreset, save_config};
+use crate::events::{AppEvent, EventSender};
+use crate::kept;
+use crate::panels::PanelId;
+
+pub fn open_settings_window(app: &gtk4::Application, initial: Config, tx: EventSender) {
+    let win = gtk4::ApplicationWindow::builder()
+        .application(app)
+        .title("Dynamic Perch Settings")
+        .default_width(560)
+        .default_height(460)
+        .build();
+
+    let cfg = Rc::new(RefCell::new(initial));
+    let apply = {
+        let cfg = cfg.clone();
+        let tx = tx.clone();
+        move || {
+            let snap = cfg.borrow().clone();
+            save_config(&snap);
+            tx.send(AppEvent::ConfigUpdated(Box::new(snap)));
+        }
+    };
+
+    let notebook = gtk4::Notebook::new();
+    notebook.set_margin_top(8);
+    notebook.set_margin_bottom(8);
+    notebook.set_margin_start(8);
+    notebook.set_margin_end(8);
+
+    // 1. General
+    let gen_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+    gen_box.set_margin_all(16);
+    let add_check = |parent: &gtk4::Box, label: &str, val: bool, on_toggle: Box<dyn Fn(bool)>| {
+        let cb = gtk4::CheckButton::with_label(label);
+        cb.set_active(val);
+        cb.connect_toggled(move |b| on_toggle(b.is_active()));
+        parent.append(&cb);
+    };
+
+    {
+        let c = cfg.borrow().general.clone();
+        let cfg1 = cfg.clone();
+        let ap1 = apply.clone();
+        add_check(&gen_box, "Look for updates on GitHub", c.updates, Box::new(move |v| {
+            cfg1.borrow_mut().general.updates = v;
+            ap1();
+        }));
+        let cfg2 = cfg.clone();
+        let ap2 = apply.clone();
+        add_check(&gen_box, "Fetch synced lyrics (LRCLIB) while playing music", c.synced_lyrics, Box::new(move |v| {
+            cfg2.borrow_mut().general.synced_lyrics = v;
+            ap2();
+        }));
+        let cfg3 = cfg.clone();
+        let ap3 = apply.clone();
+        add_check(&gen_box, "Alert 10 minutes before calendar events", c.calendar_alert_10m, Box::new(move |v| {
+            cfg3.borrow_mut().general.calendar_alert_10m = v;
+            ap3();
+        }));
+        let cfg4 = cfg.clone();
+        let ap4 = apply.clone();
+        add_check(&gen_box, "Track screen time (today & last 7 days)", c.screentime_enabled, Box::new(move |v| {
+            cfg4.borrow_mut().general.screentime_enabled = v;
+            ap4();
+        }));
+        let cfg5 = cfg.clone();
+        let ap5 = apply.clone();
+        add_check(&gen_box, "Background clipboard watcher", c.clipboard_watcher, Box::new(move |v| {
+            cfg5.borrow_mut().general.clipboard_watcher = v;
+            ap5();
+        }));
+    }
+
+    let loc_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    loc_row.append(&gtk4::Label::new(Some("Weather location (city or \"auto\"):")));
+    let loc_entry = gtk4::Entry::new();
+    loc_entry.set_text(&cfg.borrow().weather_place);
+    loc_entry.set_hexpand(true);
+    let loc_btn = gtk4::Button::with_label("Save");
+    {
+        let cfg_l = cfg.clone();
+        let ap_l = apply.clone();
+        let ent = loc_entry.clone();
+        loc_btn.connect_clicked(move |_| {
+            let txt = ent.text().trim().to_string();
+            if !txt.is_empty() {
+                cfg_l.borrow_mut().weather_place = txt;
+                ap_l();
+            }
+        });
+    }
+    loc_row.append(&loc_entry);
+    loc_row.append(&loc_btn);
+    gen_box.append(&loc_row);
+    notebook.append_page(&gen_box, Some(&gtk4::Label::new(Some("General"))));
+
+    // 2. Appearance
+    let app_box = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    app_box.set_margin_all(16);
+
+    let preset_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    preset_row.append(&gtk4::Label::new(Some("Theme:")));
+    let presets = [
+        ("Crimson", ThemePreset::Crimson),
+        ("Midnight", ThemePreset::Midnight),
+        ("Forest", ThemePreset::Forest),
+        ("Amber", ThemePreset::Amber),
+        ("Wallpaper (Auto)", ThemePreset::Wallpaper),
+    ];
+    for (name, preset) in presets {
+        let b = gtk4::Button::with_label(name);
+        let cfg_p = cfg.clone();
+        let ap_p = apply.clone();
+        b.connect_clicked(move |_| {
+            cfg_p.borrow_mut().theme = Theme::from_preset(preset);
+            ap_p();
+        });
+        preset_row.append(&b);
+    }
+    app_box.append(&preset_row);
+
+    let shape_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    shape_row.append(&gtk4::Label::new(Some("Shape:")));
+    let b_hang = gtk4::Button::with_label("Hanging Notch");
+    let b_float = gtk4::Button::with_label("Floating Pill");
+    {
+        let cfg_s = cfg.clone();
+        let ap_s = apply.clone();
+        b_hang.connect_clicked(move |_| { cfg_s.borrow_mut().island.shape = Shape::Hanging; ap_s(); });
+        let cfg_s2 = cfg.clone();
+        let ap_s2 = apply.clone();
+        b_float.connect_clicked(move |_| { cfg_s2.borrow_mut().island.shape = Shape::Floating; ap_s2(); });
+    }
+    shape_row.append(&b_hang);
+    shape_row.append(&b_float);
+    app_box.append(&shape_row);
+
+    let idle_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    idle_row.append(&gtk4::Label::new(Some("Closed style:")));
+    for (lbl, idl) in [("Clock", Idle::Clock), ("Pill", Idle::Pill), ("Thin Line", Idle::Line)] {
+        let b = gtk4::Button::with_label(lbl);
+        let cfg_i = cfg.clone();
+        let ap_i = apply.clone();
+        b.connect_clicked(move |_| { cfg_i.borrow_mut().island.idle = idl; ap_i(); });
+        idle_row.append(&b);
+    }
+    app_box.append(&idle_row);
+    notebook.append_page(&app_box, Some(&gtk4::Label::new(Some("Appearance"))));
+
+    // 3. Tabs (Enable / Disable every tab)
+    let tabs_scroll = gtk4::ScrolledWindow::new();
+    let tabs_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+    tabs_box.set_margin_all(16);
+    for pid in PanelId::ALL {
+        let name = pid.config_name().to_string();
+        let enabled = cfg.borrow().panels.iter().any(|p| p == &name);
+        let cb = gtk4::CheckButton::with_label(&format!("{}  {}", pid.icon(), pid.title()));
+        cb.set_active(enabled);
+        let cfg_t = cfg.clone();
+        let ap_t = apply.clone();
+        cb.connect_toggled(move |b| {
+            let mut c = cfg_t.borrow_mut();
+            if b.is_active() {
+                if !c.panels.contains(&name) {
+                    c.panels.push(name.clone());
+                }
+            } else if c.panels.len() > 1 {
+                c.panels.retain(|x| x != &name);
+            }
+            drop(c);
+            ap_t();
+        });
+        tabs_box.append(&cb);
+    }
+    tabs_scroll.set_child(Some(&tabs_box));
+    notebook.append_page(&tabs_scroll, Some(&gtk4::Label::new(Some("Tabs"))));
+
+    // 4. Calendar (.ics feeds)
+    let cal_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+    cal_box.set_margin_all(16);
+    cal_box.append(&gtk4::Label::new(Some("Subscribe to Google Calendar, Outlook, or Todoist secret .ics links:")));
+    let name_ent = gtk4::Entry::new();
+    name_ent.set_placeholder_text(Some("Calendar Name (e.g. Work)"));
+    let url_ent = gtk4::Entry::new();
+    url_ent.set_placeholder_text(Some("https://calendar.google.com/calendar/ical/.../basic.ics"));
+    let add_cal_btn = gtk4::Button::with_label("Add Calendar Feed");
+    let feed_list = gtk4::Label::new(None);
+    feed_list.set_xalign(0.0);
+    let refresh_feed_label = {
+        let cfg_c = cfg.clone();
+        let lbl = feed_list.clone();
+        move || {
+            let names: Vec<String> = cfg_c.borrow().calendars.iter().map(|f| format!("• {} ({})", f.name, f.url)).collect();
+            lbl.set_text(&if names.is_empty() { "No subscribed calendars yet.".into() } else { names.join("\n") });
+        }
+    };
+    refresh_feed_label();
+    {
+        let cfg_c = cfg.clone();
+        let ap_c = apply.clone();
+        let n_e = name_ent.clone();
+        let u_e = url_ent.clone();
+        let rf = refresh_feed_label.clone();
+        add_cal_btn.connect_clicked(move |_| {
+            let name = n_e.text().trim().to_string();
+            let url = u_e.text().trim().to_string();
+            if !url.is_empty() {
+                cfg_c.borrow_mut().calendars.push(CalendarFeed {
+                    name: if name.is_empty() { "Calendar".into() } else { name },
+                    url,
+                    color: Rgba(0xE1, 0x1D, 0x48, 0xFF),
+                });
+                n_e.set_text("");
+                u_e.set_text("");
+                ap_c();
+                rf();
+            }
+        });
+    }
+    cal_box.append(&name_ent);
+    cal_box.append(&url_ent);
+    cal_box.append(&add_cal_btn);
+    cal_box.append(&feed_list);
+    notebook.append_page(&cal_box, Some(&gtk4::Label::new(Some("Calendar"))));
+
+    // 5. Dock
+    let dock_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+    dock_box.set_margin_all(16);
+    {
+        let d = cfg.borrow().dock.clone();
+        let cfg_d1 = cfg.clone();
+        let ap_d1 = apply.clone();
+        add_check(&dock_box, "Enable Glass Dock", d.enabled, Box::new(move |v| {
+            cfg_d1.borrow_mut().dock.enabled = v;
+            ap_d1();
+        }));
+        let cfg_d2 = cfg.clone();
+        let ap_d2 = apply.clone();
+        add_check(&dock_box, "Floating pill dock style", d.floating, Box::new(move |v| {
+            cfg_d2.borrow_mut().dock.floating = v;
+            ap_d2();
+        }));
+        let cfg_d3 = cfg.clone();
+        let ap_d3 = apply.clone();
+        add_check(&dock_box, "Show clock on dock", d.show_clock, Box::new(move |v| {
+            cfg_d3.borrow_mut().dock.show_clock = v;
+            ap_d3();
+        }));
+    }
+    let edge_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    edge_row.append(&gtk4::Label::new(Some("Position:")));
+    for (lbl, edge) in [("Bottom", DockEdge::Bottom), ("Top", DockEdge::Top), ("Left", DockEdge::Left), ("Right", DockEdge::Right)] {
+        let b = gtk4::Button::with_label(lbl);
+        let cfg_e = cfg.clone();
+        let ap_e = apply.clone();
+        b.connect_clicked(move |_| { cfg_e.borrow_mut().dock.edge = edge; ap_e(); });
+        edge_row.append(&b);
+    }
+    dock_box.append(&edge_row);
+    notebook.append_page(&dock_box, Some(&gtk4::Label::new(Some("Dock"))));
+
+    // 6. Data & About
+    let data_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+    data_box.set_margin_all(16);
+    let data_dir = kept::data_dir();
+    let cfg_path = crate::config::config_path();
+    data_box.append(&gtk4::Label::new(Some(&format!("Dynamic Perch v{}", env!("CARGO_PKG_VERSION")))));
+    data_box.append(&gtk4::Label::new(Some(&format!("Config: {}", cfg_path.display()))));
+    data_box.append(&gtk4::Label::new(Some(&format!("Data folder: {}", data_dir.display()))));
+    let open_data = gtk4::Button::with_label("Open Data Folder");
+    let dd = data_dir.clone();
+    open_data.connect_clicked(move |_| {
+        let _ = std::process::Command::new("xdg-open").arg(&dd).spawn();
+    });
+    let open_cfg = gtk4::Button::with_label("Edit config.toml");
+    let cp = cfg_path.clone();
+    open_cfg.connect_clicked(move |_| {
+        let _ = std::process::Command::new("xdg-open").arg(&cp).spawn();
+    });
+    data_box.append(&open_data);
+    data_box.append(&open_cfg);
+    notebook.append_page(&data_box, Some(&gtk4::Label::new(Some("Data & About"))));
+
+    win.set_child(Some(&notebook));
+    win.present();
+}
+
+trait MarginExt {
+    fn set_margin_all(&self, m: i32);
+}
+
+impl MarginExt for gtk4::Box {
+    fn set_margin_all(&self, m: i32) {
+        self.set_margin_top(m);
+        self.set_margin_bottom(m);
+        self.set_margin_start(m);
+        self.set_margin_end(m);
+    }
+}

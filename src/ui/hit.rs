@@ -6,13 +6,23 @@ use crate::panels::PanelId;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     SelectTab(PanelId),
+    OpenUpdate,
+    // Drop overlay choices
+    DropKeepShelf,
+    DropConvert,
+    DropSendPhone,
+    DropCancel,
     // Music
     MusicPrev,
     MusicPlayPause,
     MusicNext,
     MusicSeek(f32),
+    MusicVolume(f32),
+    MusicToggleMute,
+    MusicToggleLyrics,
     // Search
     SearchLaunch(usize),
+    SearchOpenFolder(usize),
     SearchWeb,
     // AI
     OpenAi(usize),
@@ -24,6 +34,7 @@ pub enum Action {
     // Notes
     NotesClear,
     // Shelf
+    ShelfToggleMode,
     ShelfOpen(usize),
     ShelfRemove(usize),
     ShelfClear,
@@ -33,23 +44,44 @@ pub enum Action {
     WidgetTimerToggle,
     WidgetTimerReset,
     WidgetTimerPreset(u64),
+    // Wallpapers
+    WallSection(usize),
+    WallApply(usize),
+    WallToggleDaily,
     // Tools
     ToolScreenshotRegion,
     ToolScreenshotFull,
+    ToolPickConvert,
+    ToolConvertTo(usize),
     // TaskMgr
     TaskSortCpu,
     TaskSortMem,
     TaskKill(i32),
+    // Screen Time
+    ScreenTimeClear,
+    ScreenTimeRange,
     // Clipboard
     ClipCopy(usize),
     ClipPin(usize),
     ClipClear,
+    // Notifications
+    NotifDismiss(u64),
+    NotifClearAll,
     // Controls
+    CtlPage(usize),
     CtlVolume(f32),
     CtlToggleMute,
+    CtlToggleMicMute,
     CtlBrightness(f32),
     CtlToggleWifi,
+    CtlWifiSubpage,
+    CtlConnectWifi(usize),
     CtlToggleBt,
+    CtlBtSubpage,
+    CtlConnectBt(usize),
+    CtlToggleNightLight,
+    CtlToggleDnd,
+    CtlBack,
     // KDE Connect
     KdeRefresh,
     KdeSelectDevice(usize),
@@ -74,6 +106,7 @@ pub fn drag_action(base: &Action, f: f32) -> Action {
     let f = f.clamp(0.0, 1.0);
     match base {
         Action::MusicSeek(_) => Action::MusicSeek(f),
+        Action::MusicVolume(_) => Action::MusicVolume(f),
         Action::CtlVolume(_) => Action::CtlVolume(f),
         Action::CtlBrightness(_) => Action::CtlBrightness(f),
         other => other.clone(),

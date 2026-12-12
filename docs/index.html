@@ -1,10 +1,9 @@
 <!DOCTYPE html>
 <html lang="en">
-
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Dynamic Perch — Dynamic Island Notch for Linux (Wayland &amp; X11)</title>
+  <title>Dynamic Perch — Dynamic Island Notch &amp; Glass Dock for Linux</title>
   <style>
     :root {
       --bg: #0f070a;
@@ -13,15 +12,8 @@
       --text: #faf5f7;
       --muted: #b89ca5;
       --accent: #e11d48;
-      --accent-soft: rgba(225, 29, 72, 0.16);
     }
-
-    * {
-      box-sizing: border-box;
-      margin: 0;
-      padding: 0;
-    }
-
+    * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
       font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       background: radial-gradient(circle at 50% 0%, #2a0f19 0%, var(--bg) 60%);
@@ -29,7 +21,6 @@
       line-height: 1.6;
       min-height: 100vh;
     }
-
     .notch-bar {
       width: 240px;
       height: 36px;
@@ -46,50 +37,14 @@
       font-weight: 600;
       box-shadow: 0 12px 40px rgba(225, 29, 72, 0.25);
     }
-
-    .notch-bar span.time {
-      font-variant-numeric: tabular-nums;
-    }
-
-    .notch-bar span.dot {
-      color: var(--accent);
-    }
-
-    main {
-      max-width: 960px;
-      margin: 0 auto;
-      padding: 0 24px 80px;
-    }
-
-    header {
-      text-align: center;
-      margin-bottom: 56px;
-    }
-
-    h1 {
-      font-size: clamp(2.2rem, 5vw, 3.4rem);
-      letter-spacing: -0.03em;
-      margin-bottom: 12px;
-    }
-
-    h1 span {
-      color: var(--accent);
-    }
-
-    .subtitle {
-      color: var(--muted);
-      font-size: 1.15rem;
-      max-width: 640px;
-      margin: 0 auto 28px;
-    }
-
-    .cta-row {
-      display: flex;
-      gap: 12px;
-      justify-content: center;
-      flex-wrap: wrap;
-    }
-
+    .notch-bar span.time { font-variant-numeric: tabular-nums; }
+    .notch-bar span.dot { color: var(--accent); }
+    main { max-width: 980px; margin: 0 auto; padding: 0 24px 80px; }
+    header { text-align: center; margin-bottom: 56px; }
+    h1 { font-size: clamp(2.2rem, 5vw, 3.4rem); letter-spacing: -0.03em; margin-bottom: 12px; }
+    h1 span { color: var(--accent); }
+    .subtitle { color: var(--muted); font-size: 1.15rem; max-width: 680px; margin: 0 auto 28px; }
+    .cta-row { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
     .btn {
       display: inline-block;
       padding: 11px 22px;
@@ -102,49 +57,23 @@
       background: var(--card);
       transition: transform 0.15s, border-color 0.15s;
     }
-
-    .btn.primary {
-      background: var(--accent);
-      border-color: var(--accent);
-      color: #fff;
-    }
-
-    .btn:hover {
-      transform: translateY(-2px);
-      border-color: var(--accent);
-    }
-
+    .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .btn:hover { transform: translateY(-2px); border-color: var(--accent); }
     .grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
       gap: 16px;
       margin-bottom: 48px;
     }
-
     .card {
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 14px;
       padding: 20px;
     }
-
-    .card h3 {
-      font-size: 1.05rem;
-      margin-bottom: 6px;
-      color: #fff;
-    }
-
-    .card h3 em {
-      font-style: normal;
-      color: var(--accent);
-      margin-right: 6px;
-    }
-
-    .card p {
-      color: var(--muted);
-      font-size: 0.92rem;
-    }
-
+    .card h3 { font-size: 1.05rem; margin-bottom: 6px; color: #fff; }
+    .card h3 em { font-style: normal; color: var(--accent); margin-right: 6px; }
+    .card p { color: var(--muted); font-size: 0.92rem; }
     pre {
       background: #14090d;
       border: 1px solid var(--border);
@@ -155,81 +84,54 @@
       color: #f8dce3;
       margin-top: 12px;
     }
-
-    section h2 {
-      font-size: 1.4rem;
-      margin-bottom: 10px;
-    }
-
-    footer {
-      text-align: center;
-      color: var(--muted);
-      font-size: 0.85rem;
-      margin-top: 64px;
-    }
+    section h2 { font-size: 1.4rem; margin-bottom: 10px; }
+    footer { text-align: center; color: var(--muted); font-size: 0.85rem; margin-top: 64px; }
   </style>
 </head>
-
 <body>
   <div class="notch-bar">
     <span class="dot">♫ Dynamic Perch</span>
-    <span class="time">4:07 PM</span>
+    <span class="time">4:30 PM</span>
   </div>
   <main>
     <header>
       <h1><span>Dynamic</span> Perch</h1>
       <p class="subtitle">
-        A lightweight Dynamic-Island-style top notch for Wayland &amp; X11, built in Rust with GTK4,
-        <code>gtk4-layer-shell</code>, Cairo, and Pango.
+        A lightweight Dynamic-Island-style top notch, live popups, and optional glass dock for Linux (Wayland &amp; X11),
+        built in Rust with GTK4, <code>gtk4-layer-shell</code>, Cairo, and Pango.
       </p>
       <div class="cta-row">
-        <a class="btn primary" href="#install">Build &amp; Run</a>
-        <a class="btn" href="#features">Explore 12 Tabs</a>
+        <a class="btn primary" href="https://github.com/Souma-Kazuya/DynamicPerch/releases">Download AppImage</a>
+        <a class="btn" href="#install">Build from Source</a>
+        <a class="btn" href="#features">Explore 15 Tabs</a>
       </div>
     </header>
 
     <section id="features">
       <div class="grid">
-        <div class="card">
-          <h3><em>♫</em> Music</h3>
-          <p>MPRIS2 playback controls, seek bar, and rounded album art via <code>playerctl</code>.</p>
-        </div>
-        <div class="card">
-          <h3><em>⇄</em> KDE Connect</h3>
-          <p>Live phone battery &amp; alerts, Ring/Ping, Share Text &amp; SMS, Clear Notifications, and phone preview.
-          </p>
-        </div>
-        <div class="card">
-          <h3><em>⌕</em> App Search</h3>
-          <p>Fast <code>.desktop</code> application launcher with keyboard navigation and web search fallback.</p>
-        </div>
-        <div class="card">
-          <h3><em>◷</em> Widgets</h3>
-          <p>Open-Meteo weather with offline timezone auto-detection, disk usage, and countdown timer.</p>
-        </div>
-        <div class="card">
-          <h3><em>◫</em> Calendar &amp; Reminders</h3>
-          <p>Interactive month grid with natural-language reminders and desktop notifications.</p>
-        </div>
-        <div class="card">
-          <h3><em>◈</em> System &amp; Controls</h3>
-          <p>Live <code>/proc</code> Task Manager, Wayland Clipboard history, File Shelf, Screenshots, and Quick
-            Controls.</p>
-        </div>
+        <div class="card"><h3><em>♫</em> Music &amp; Lyrics</h3><p>MPRIS2 controls, album art, inline volume bar, and optional LRCLIB synced lyrics.</p></div>
+        <div class="card"><h3><em>⇄</em> KDE Connect</h3><p>Live phone battery &amp; alerts, Ring/Ping, Share Text &amp; SMS, Clear Notifications, and phone preview.</p></div>
+        <div class="card"><h3><em>⌕</em> Universal Search</h3><p>Apps, user files, settings, last 10 opened items, and <code>Ctrl+Enter</code> to open folders.</p></div>
+        <div class="card"><h3><em>◫</em> Calendar &amp; Reminders</h3><p>Month grid with dots, natural-language reminders, and <code>.ics</code> feed alerts.</p></div>
+        <div class="card"><h3><em>▤</em> Shelf &amp; File Converter</h3><p>Drop files to Keep on Shelf (Copy/Move), Convert formats (<code>ffmpeg</code> / <code>magick</code> / PDF), or Share to Phone.</p></div>
+        <div class="card"><h3><em>▣</em> Wallpapers &amp; Themes</h3><p>Calm, Nature, Space, and Bing Daily wallpapers plus dynamic Wallpaper-accent theming.</p></div>
+        <div class="card"><h3><em>🔔</em> Notifications &amp; Popups</h3><p>Live D-Bus notification center plus transient island popups for volume, Caps Lock, and alerts.</p></div>
+        <div class="card"><h3><em>◴</em> Screen Time &amp; TaskMgr</h3><p>Today &amp; 7-day app usage tracking alongside a live <code>/proc</code> CPU/RAM task manager.</p></div>
+        <div class="card"><h3><em>⚙</em> Quick Controls &amp; Dock</h3><p>2-page controls with Wi-Fi/Bluetooth subpages, Night Light, DND, Settings window, and optional Glass Dock.</p></div>
       </div>
     </section>
 
     <section id="install">
-      <h2>Quick Start (Arch Linux)</h2>
-      <pre><code>sudo pacman -S rust gtk4 gtk4-layer-shell playerctl wl-clipboard brightnessctl spectacle
-cargo build --release
-./target/release/dynamic-perch</code></pre>
+      <h2>Quick Start (Arch Linux &amp; Universal AppImage)</h2>
+      <pre><code>sudo pacman -S rust gtk4 gtk4-layer-shell playerctl wl-clipboard brightnessctl spectacle imagemagick ffmpeg poppler
+cargo test &amp;&amp; cargo build --release
+./scripts/build-appimage.sh
+./dist/DynamicPerch-x86_64.AppImage</code></pre>
     </section>
 
     <footer>
-      MIT License · Built for Linux Wayland &amp; X11 · Inspired by Rover1218/PixelPerch
+      MIT License · Dynamic Perch for Linux Wayland &amp; X11 · Inspired by Rover1218/PixelPerch
     </footer>
   </main>
 </body>
-
 </html>
