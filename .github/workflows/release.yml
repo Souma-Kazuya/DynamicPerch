@@ -15,12 +15,26 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install GTK4 & Layer-Shell dev packages
+      - name: Install GTK4 & build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libgtk4-layer-shell-dev libpango1.0-dev libcairo2-dev libgdk-pixbuf-2.0-dev
+          sudo apt-get install -y \
+            libgtk-4-dev libpango1.0-dev libcairo2-dev libgdk-pixbuf-2.0-dev \
+            libwayland-dev wayland-protocols meson ninja-build pkg-config
+
+      - name: Build and install gtk4-layer-shell
+        run: |
+          git clone --depth 1 --branch v1.0.4 https://github.com/wmww/gtk4-layer-shell.git /tmp/gtk4-layer-shell
+          meson setup /tmp/gtk4-layer-shell/build /tmp/gtk4-layer-shell \
+            --prefix=/usr -Dintrospection=false -Dvapi=false -Ddocs=false -Dtests=false
+          ninja -C /tmp/gtk4-layer-shell/build
+          sudo ninja -C /tmp/gtk4-layer-shell/build install
+          sudo ldconfig
 
       - uses: dtolnay/rust-toolchain@stable
+
+      - name: Run tests
+        run: cargo test
 
       - name: Build AppImage
         run: |
