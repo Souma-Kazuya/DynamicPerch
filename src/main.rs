@@ -9,6 +9,7 @@ mod panels;
 mod preview;
 mod settings_win;
 mod ui;
+mod updater;
 
 use std::path::PathBuf;
 use gtk4::prelude::*;

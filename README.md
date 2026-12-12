@@ -32,6 +32,15 @@ A lightweight, Dynamic-Island-style top notch and optional glass dock for **Linu
     dynamic-perch --hook claude   # reads hook JSON on stdin, outputs native allow/deny JSON
     dynamic-perch --notify "Build completed" --detail "All tests passed" --agent "Grokbot"
     ```
+- **AI Agent Confirmations in the Notch** (Claude Code, Cursor, Gemini CLI, Antigravity IDE, Codex, Grokbot):
+  - **One-click Hook Installer**: Run `./target/release/dynamic-perch --install-hooks` (or click **Install AI Agent Hooks** in **Settings → General**) to route **Claude Code** (`PermissionRequest`), **Cursor** (`beforeShellExecution`), and **Gemini CLI** (`BeforeTool`) confirmations straight into the notch (**Allow / Deny**).
+  - **Automatic IDE / Notification Interception**: Desktop notifications from Claude, Codex, Cursor, Gemini, Antigravity, or Grokbot requesting approval/permission automatically open the notch with a **Focus App** / **Dismiss** prompt.
+  - **Direct CLI / Hook Mode**:
+    ```bash
+    dynamic-perch --ask "Allow shell command?" --detail "rm -rf build/" --agent "Codex"
+    dynamic-perch --hook claude   # reads hook JSON on stdin, outputs native allow/deny JSON
+    dynamic-perch --notify "Build completed" --detail "All tests passed" --agent "Grokbot"
+    ```
 - **File Preview & CLI Triggers**: `--preview <file>` (`Space` / `Esc` to close, `←`/`→` next file), `--search`, `--screenshot`, `--settings`.
 
 ## Dependencies (Arch Linux)

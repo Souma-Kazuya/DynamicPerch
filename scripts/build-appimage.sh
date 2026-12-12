@@ -63,4 +63,7 @@ fi
 echo "==> Packaging DynamicPerch-x86_64.AppImage..."
 ARCH=x86_64 "$APPIMAGETOOL" --appimage-extract-and-run "$APPDIR" "$DIST/DynamicPerch-x86_64.AppImage"
 chmod +x "$DIST/DynamicPerch-x86_64.AppImage"
-echo "==> Done: $DIST/DynamicPerch-x86_64.AppImage"
+cp "$ROOT/target/release/dynamic-perch" "$DIST/dynamic-perch-linux-x86_64"
+chmod +x "$DIST/dynamic-perch-linux-x86_64"
+(cd "$DIST" && sha256sum DynamicPerch-x86_64.AppImage dynamic-perch-linux-x86_64 > SHA256SUMS.txt)
+echo "==> Done: $DIST/DynamicPerch-x86_64.AppImage (+ dynamic-perch-linux-x86_64, SHA256SUMS.txt)"

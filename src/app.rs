@@ -48,7 +48,7 @@ struct IslandState {
     active_popup: Option<(PopupKind, Instant)>,
     pending_drop: Option<Vec<PathBuf>>,
     agent_queue: VecDeque<PendingAgentRequest>,
-    update_offer: Option<(String, String)>,
+    update_offer: Option<crate::updater::ReleaseInfo>,
     dock: DockHandle,
     layer_shell: bool,
 }
@@ -181,19 +181,6 @@ fn focus_app_window(app_hint: &str) {
     });
 }
 
-fn check_updates(tx: EventSender) {
-    std::thread::spawn(move || {
-        let url = "https://api.github.com/repos/Souma-Kazuya/DynamicPerch/releases/latest";
-        let Ok(resp) = ureq::get(url).set("User-Agent", "DynamicPerch").call() else { return };
-        let Ok(json) = resp.into_json::<serde_json::Value>() else { return };
-        let tag = json["tag_name"].as_str().unwrap_or("").trim_start_matches('v');
-        let html = json["html_url"].as_str().unwrap_or("https://github.com/Souma-Kazuya/DynamicPerch/releases").to_string();
-        if !tag.is_empty() && tag != env!("CARGO_PKG_VERSION") {
-            tx.send(AppEvent::UpdateAvailable { version: tag.to_string(), url: html });
-        }
-    });
-}
-
 pub fn run(app: &gtk4::Application, args: &[String]) {
     let (cfg, cfg_err) = load_config();
     if let Some(e) = cfg_err {
@@ -239,7 +226,7 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
         crate::panels::clipboard::ClipboardPanel::start_watcher(&tx);
     }
     if cfg.general.updates {
-        check_updates(tx.clone());
+        crate::updater::check_for_update(tx.clone(), cfg.general.auto_install_updates);
     }
 
     let state = Rc::new(RefCell::new(IslandState {
@@ -520,10 +507,10 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                 hits.push(HitRegion { rect: tr, action: Action::SelectTab(pan.id()), drag: false });
             }
 
-            if let Some((ver, _)) = &s.update_offer {
+            if let Some(info) = &s.update_offer {
                 let ur = RectF::new(inner.x + inner.w - 60.0, inner.y + 3.0, 60.0, 24.0);
                 let hov = s.hover.is_some_and(|(x, y)| ur.contains(x, y));
-                p.button(ur, &format!("↑ v{ver}"), true, hov);
+                p.button(ur, &format!("↑ v{}", info.version), true, hov);
                 hits.push(HitRegion { rect: ur, action: Action::OpenUpdate, drag: false });
             }
 
@@ -638,8 +625,9 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
             if let Some(h) = hit {
                 match h.action {
                     Action::OpenUpdate => {
-                        if let Some((_, url)) = &s.update_offer {
-                            let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+                        if let Some(info) = s.update_offer.take() {
+                            s.toast = Some((format!("Updating to v{}...", info.version), Instant::now()));
+                            crate::updater::install_update(info, s.tx.clone());
                         }
                     }
                     Action::AgentChoice(idx) => {
@@ -936,9 +924,16 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                         s.toast = Some((format!("Location saved: {place}"), Instant::now()));
                         dirty = true;
                     }
-                    AppEvent::UpdateAvailable { version, url } => {
-                        s.update_offer = Some((version.clone(), url.clone()));
+                    AppEvent::UpdateAvailable(info) => {
+                        s.update_offer = Some(info.clone());
                         dirty = true;
+                    }
+                    AppEvent::UpdateInstalled { version, relaunch_path } => {
+                        let _ = std::process::Command::new("notify-send")
+                            .args(["Dynamic Perch", &format!("Updated to v{version} — restarting")])
+                            .spawn();
+                        let _ = std::process::Command::new(relaunch_path).spawn();
+                        s.app.quit();
                     }
                     AppEvent::WallpaperApplied(_) => {
                         if s.cfg.theme.preset == ThemePreset::Wallpaper {
@@ -1111,7 +1106,7 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                 crate::panels::kdeconnect::KdeConnectPanel::poll_once(&tx);
             }
             if ticks % 600 == 0 && s.cfg.general.updates {
-                check_updates(tx.clone());
+                crate::updater::check_for_update(tx.clone(), s.cfg.general.auto_install_updates);
             }
             s.sync_target();
             std::mem::drop(s);

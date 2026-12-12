@@ -53,6 +53,12 @@ pub fn open_settings_window(app: &gtk4::Application, initial: Config, tx: EventS
             cfg1.borrow_mut().general.updates = v;
             ap1();
         }));
+        let cfg1b = cfg.clone();
+        let ap1b = apply.clone();
+        add_check(&gen_box, "Automatically download, verify & install updates", c.auto_install_updates, Box::new(move |v| {
+            cfg1b.borrow_mut().general.auto_install_updates = v;
+            ap1b();
+        }));
         let cfg2 = cfg.clone();
         let ap2 = apply.clone();
         add_check(&gen_box, "Fetch synced lyrics (LRCLIB) while playing music", c.synced_lyrics, Box::new(move |v| {
@@ -306,8 +312,18 @@ pub fn open_settings_window(app: &gtk4::Application, initial: Config, tx: EventS
     open_cfg.connect_clicked(move |_| {
         let _ = std::process::Command::new("xdg-open").arg(&cp).spawn();
     });
+    let check_upd = gtk4::Button::with_label("Check for Updates Now");
+    {
+        let tx_u = tx.clone();
+        let cfg_u = cfg.clone();
+        check_upd.connect_clicked(move |_| {
+            let auto = cfg_u.borrow().general.auto_install_updates;
+            crate::updater::check_for_update(tx_u.clone(), auto);
+        });
+    }
     data_box.append(&open_data);
     data_box.append(&open_cfg);
+    data_box.append(&check_upd);
     notebook.append_page(&data_box, Some(&gtk4::Label::new(Some("Data & About"))));
 
     win.set_child(Some(&notebook));

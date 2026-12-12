@@ -44,12 +44,18 @@ jobs:
       - name: Upload Build Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DynamicPerch-x86_64.AppImage
-          path: dist/DynamicPerch-x86_64.AppImage
+          name: DynamicPerch-x86_64
+          path: |
+            dist/DynamicPerch-x86_64.AppImage
+            dist/dynamic-perch-linux-x86_64
+            dist/SHA256SUMS.txt
 
       - name: Upload Release Asset
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
-          files: dist/DynamicPerch-x86_64.AppImage
+          files: |
+            dist/DynamicPerch-x86_64.AppImage
+            dist/dynamic-perch-linux-x86_64
+            dist/SHA256SUMS.txt

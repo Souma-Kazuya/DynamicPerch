@@ -106,6 +106,7 @@ pub enum DockHide {
 #[serde(default)]
 pub struct GeneralCfg {
     pub updates: bool,
+    pub auto_install_updates: bool,
     pub synced_lyrics: bool,
     pub calendar_alert_10m: bool,
     pub daily_wallpaper: bool,
@@ -117,6 +118,7 @@ impl Default for GeneralCfg {
     fn default() -> Self {
         Self {
             updates: true,
+            auto_install_updates: true,
             synced_lyrics: false,
             calendar_alert_10m: true,
             daily_wallpaper: false,
