@@ -1,6 +1,5 @@
 //! Cross-thread events delivered to the GTK4 main loop.
 
-use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 #[derive(Debug, Clone)]
@@ -79,7 +78,6 @@ pub struct NotifEntry {
 #[derive(Debug, Clone)]
 pub struct WallEntry {
     pub title: String,
-    pub thumb_url: String,
     pub full_url: String,
     pub thumb_bytes: Vec<u8>,
 }
@@ -111,7 +109,6 @@ pub enum AppEvent {
     SetWeatherPlace(String),
     Controls(ControlsState),
     ClipboardText(String),
-    ClipboardImage(PathBuf),
     NotificationNew(NotifEntry),
     WallpapersLoaded { section: String, items: Vec<WallEntry> },
     WallpaperApplied(String),
@@ -124,7 +121,6 @@ pub enum AppEvent {
     OpenSearch,
     TogglePause,
     StatusToast(String),
-    Redraw,
 }
 
 #[derive(Clone)]

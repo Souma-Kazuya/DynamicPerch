@@ -15,7 +15,6 @@ use crate::events::{AppEvent, EventSender};
 
 #[derive(Clone)]
 struct DockPin {
-    desktop_id: String,
     name: String,
     exec: String,
     icon: String,
@@ -247,7 +246,6 @@ fn resolve_pin(desktop_id: &str) -> Option<DockPin> {
                 }
             }
             return Some(DockPin {
-                desktop_id: desktop_id.to_string(),
                 name: name.unwrap_or_else(|| desktop_id.to_string()),
                 exec: exec?,
                 icon,

@@ -66,7 +66,7 @@ fn load_section(sec: &str) -> Vec<WallEntry> {
                         let full_url = format!("https://www.bing.com{base}_1920x1080.jpg");
                         let title = img["title"].as_str().unwrap_or("Bing Daily").to_string();
                         let thumb_bytes = fetch_bytes(&thumb_url).unwrap_or_default();
-                        entries.push(WallEntry { title, thumb_url, full_url, thumb_bytes });
+                        entries.push(WallEntry { title, full_url, thumb_bytes });
                     }
                 }
             }
@@ -94,7 +94,6 @@ fn load_section(sec: &str) -> Vec<WallEntry> {
                     let thumb_bytes = fetch_bytes(&thumb_url).unwrap_or_default();
                     entries.push(WallEntry {
                         title: format!("{sec} #{id}"),
-                        thumb_url,
                         full_url,
                         thumb_bytes,
                     });

@@ -22,15 +22,6 @@ impl ShelfPanel {
     fn save(&self) {
         kept::save_json("shelf.json", &self.paths);
     }
-
-    pub fn path_at(&self, idx: usize) -> Option<&PathBuf> {
-        self.paths.get(idx)
-    }
-
-    pub fn remove_path(&mut self, p: &PathBuf) {
-        self.paths.retain(|x| x != p);
-        self.save();
-    }
 }
 
 impl Panel for ShelfPanel {

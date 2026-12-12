@@ -32,6 +32,7 @@ impl RectF {
 }
 
 /// Which size the island is showing.
+#[allow(dead_code)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SizeClass {
     Slim,
@@ -42,6 +43,7 @@ pub enum SizeClass {
     Expanded,
 }
 
+#[allow(dead_code)]
 impl SizeClass {
     pub const ALL: [SizeClass; 6] = [
         SizeClass::Slim,

@@ -228,6 +228,7 @@ fn query_notifications(id: &str) -> Vec<String> {
         .collect()
 }
 
+#[cfg(test)]
 pub fn parse_id_name_line(line: &str) -> Option<(String, String)> {
     let (id, name) = line.trim().split_once(' ')?;
     Some((id.trim().to_string(), name.trim().to_string()))
