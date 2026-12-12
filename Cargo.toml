@@ -1,8 +1,8 @@
 [package]
-name = "pixelperch-linux"
+name = "dynamic-perch"
 version = "0.1.0"
 edition = "2024"
-description = "A Dynamic-Island-style top notch for Linux (Wayland & X11), reverse-engineered from PixelPerch"
+description = "Dynamic Perch — A Dynamic-Island-style top notch for Linux (Wayland & X11)"
 license = "MIT"
 
 [dependencies]

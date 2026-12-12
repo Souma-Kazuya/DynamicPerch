@@ -203,7 +203,7 @@ pub fn config_path() -> PathBuf {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
         .unwrap_or_else(|| PathBuf::from("."));
-    base.join("pixelperch").join("config.toml")
+    base.join("dynamic-perch").join("config.toml")
 }
 
 pub fn save_config(cfg: &Config) {

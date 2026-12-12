@@ -11,12 +11,12 @@ use gtk4::prelude::*;
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--version" || a == "-V") {
-        println!("pixelperch-linux {}", env!("CARGO_PKG_VERSION"));
+        println!("dynamic-perch {}", env!("CARGO_PKG_VERSION"));
         return;
     }
 
     let application = gtk4::Application::builder()
-        .application_id("org.pixelperch.linux")
+        .application_id("org.dynamicperch.linux")
         .build();
 
     application.connect_activate(|app| {

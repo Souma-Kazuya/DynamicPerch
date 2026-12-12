@@ -52,7 +52,7 @@ impl CalendarPanel {
                 r.fired = true;
                 changed = true;
                 let _ = Command::new("notify-send")
-                    .args(["PixelPerch Reminder", &r.text])
+                    .args(["Dynamic Perch Reminder", &r.text])
                     .spawn();
             }
         }

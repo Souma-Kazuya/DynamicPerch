@@ -128,7 +128,7 @@ pub fn run(app: &gtk4::Application) {
 
     let win = gtk4::ApplicationWindow::builder()
         .application(app)
-        .title("PixelPerch")
+        .title("Dynamic Perch")
         .decorated(false)
         .resizable(false)
         .build();
@@ -430,7 +430,7 @@ pub fn run(app: &gtk4::Application) {
             let menu = gio::Menu::new();
             menu.append(Some("Settings (config.toml)"), Some("app.settings"));
             menu.append(Some("Reload Config"), Some("app.reload"));
-            menu.append(Some("Quit PixelPerch"), Some("app.quit"));
+            menu.append(Some("Quit Dynamic Perch"), Some("app.quit"));
 
             let act_settings = gio::SimpleAction::new("settings", None);
             act_settings.connect_activate(|_, _| {

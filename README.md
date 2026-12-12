@@ -1,11 +1,11 @@
-# PixelPerch Linux
+# Dynamic Perch
 
 A lightweight, Dynamic-Island-style top notch for **Linux (Wayland & X11)**, written in Rust with **GTK4**, **`gtk4-layer-shell`**, **Cairo**, and **PangoCairo** — reverse-engineered for Linux from [Rover1218/PixelPerch](https://github.com/Rover1218/PixelPerch).
 
 ## Features
 
 - **Native Wayland Overlay**: Uses `gtk4-layer-shell` (`Layer::Overlay`, `Edge::Top`) with VSync-synced critically-damped spring animations and click-through input regions.
-- **Crimson Theme**: Dark obsidian-crimson glass palette (`#160B0F` / `#E11D48` accent), customizable in `~/.config/pixelperch/config.toml`.
+- **Crimson Theme**: Dark obsidian-crimson glass palette (`#160B0F` / `#E11D48` accent), customizable in `~/.config/dynamic-perch/config.toml`.
 - **12 Built-in Tabs**:
   - **Music (`♫`)**: MPRIS2 playback controls, seek bar, and live album art (`playerctl`).
   - **Search (`⌕`)**: Scans XDG `.desktop` apps + web search fallback.
@@ -33,12 +33,12 @@ sudo pacman -S kdeconnect scrcpy android-tools
 ```bash
 cargo test
 cargo build --release
-./target/release/pixelperch-linux
+./target/release/dynamic-perch
 ```
 
 ## Configuration
 
-Config is stored at `~/.config/pixelperch/config.toml`. Right-click the notch for **Settings (config.toml)**, **Reload Config**, or **Quit PixelPerch**.
+Config is stored at `~/.config/dynamic-perch/config.toml`. Right-click the notch for **Settings (config.toml)**, **Reload Config**, or **Quit Dynamic Perch**.
 
 ## License
 

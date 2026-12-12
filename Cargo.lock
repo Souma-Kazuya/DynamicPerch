@@ -130,6 +130,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "dynamic-perch"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "gdk-pixbuf",
+ "gtk4",
+ "gtk4-layer-shell",
+ "libc",
+ "pangocairo",
+ "serde",
+ "serde_json",
+ "toml 0.8.23",
+ "ureq",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -825,22 +841,6 @@ name = "pin-project-lite"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
-
-[[package]]
-name = "pixelperch-linux"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "gdk-pixbuf",
- "gtk4",
- "gtk4-layer-shell",
- "libc",
- "pangocairo",
- "serde",
- "serde_json",
- "toml 0.8.23",
- "ureq",
-]
 
 [[package]]
 name = "pkg-config"

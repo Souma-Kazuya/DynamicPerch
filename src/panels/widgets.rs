@@ -66,7 +66,7 @@ impl WidgetsPanel {
             } else {
                 self.timer_rem_sec = 0;
                 self.timer_running = false;
-                let _ = Command::new("notify-send").args(["PixelPerch Timer", "Time is up!"]).spawn();
+                let _ = Command::new("notify-send").args(["Dynamic Perch Timer", "Time is up!"]).spawn();
             }
             return true;
         }

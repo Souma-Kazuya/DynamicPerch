@@ -418,7 +418,7 @@ impl Panel for KdeConnectPanel {
             Action::KdePing => {
                 if let Some(dev) = self.current_device() {
                     let id = dev.id.clone();
-                    let _ = Command::new("kdeconnect-cli").args(["-d", &id, "--ping-msg", "Ping from PixelPerch"]).spawn();
+                    let _ = Command::new("kdeconnect-cli").args(["-d", &id, "--ping-msg", "Ping from Dynamic Perch"]).spawn();
                     self.status = format!("Pinged {}", dev.name);
                 }
                 true
