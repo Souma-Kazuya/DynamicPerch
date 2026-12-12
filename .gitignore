@@ -1,4 +1,7 @@
 /target/
+/dist/
+/AppDir/
+/.tools/
 **/*.rs.bk
 *.tmp
 .DS_Store
