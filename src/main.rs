@@ -26,6 +26,17 @@ fn main() {
     if args.iter().any(|a| a == "--notify") {
         std::process::exit(agent_ipc::send_notify_cli(&args));
     }
+    if args.iter().any(|a| a == "--hook") {
+        std::process::exit(agent_ipc::run_hook_cli(&args));
+    }
+    if args.iter().any(|a| a == "--install-hooks") {
+        println!("{}", agent_ipc::install_agent_hooks());
+        return;
+    }
+    if args.iter().any(|a| a == "--uninstall-hooks") {
+        println!("{}", agent_ipc::uninstall_agent_hooks());
+        return;
+    }
 
     let preview_file = args
         .windows(2)

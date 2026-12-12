@@ -23,14 +23,15 @@ A lightweight, Dynamic-Island-style top notch and optional glass dock for **Linu
   - **Quick Controls (`⚙`)**: 2-page control center (Volume, Brightness, Wi-Fi + network list subpage, Bluetooth + device list subpage, Mic mute, Night Light, and Do Not Disturb).
   - **KDE Connect (`⇄`)**: Live phone battery & alerts in the collapsed pill, Ring/Ping/Push Clip/Browse Files, Quick Share Text & SMS, Clear Notifications (`qdbus6`), and mini phone screen preview (`adb` / `scrcpy`).
 - **Optional Glass Dock**: Enable in **Settings → Dock** for a pinned-app dock (Bottom/Top/Left/Right) with file drop and clock.
-- **CLI Agent Prompts & Notices**: Any CLI agent or script can prompt the user right inside the notch and wait for their confirmation:
-  ```bash
-  # Interactive confirmation (exits 0 on Allow, 1 on Deny):
-  dynamic-perch --ask "Allow shell command?" --detail "rm -rf build/" --agent "CLI Agent" --options "Allow,Deny"
-
-  # Non-blocking notch popup notice:
-  dynamic-perch --notify "Build completed" --detail "All tests passed" --agent "Cargo"
-  ```
+- **AI Agent Confirmations in the Notch** (Claude Code, Cursor, Gemini CLI, Antigravity IDE, Codex, Grokbot):
+  - **One-click Hook Installer**: Run `./target/release/dynamic-perch --install-hooks` (or click **Install AI Agent Hooks** in **Settings → General**) to route **Claude Code** (`PermissionRequest`), **Cursor** (`beforeShellExecution`), and **Gemini CLI** (`BeforeTool`) confirmations straight into the notch (**Allow / Deny**).
+  - **Automatic IDE / Notification Interception**: Desktop notifications from Claude, Codex, Cursor, Gemini, Antigravity, or Grokbot requesting approval/permission automatically open the notch with a **Focus App** / **Dismiss** prompt.
+  - **Direct CLI / Hook Mode**:
+    ```bash
+    dynamic-perch --ask "Allow shell command?" --detail "rm -rf build/" --agent "Codex"
+    dynamic-perch --hook claude   # reads hook JSON on stdin, outputs native allow/deny JSON
+    dynamic-perch --notify "Build completed" --detail "All tests passed" --agent "Grokbot"
+    ```
 - **File Preview & CLI Triggers**: `--preview <file>` (`Space` / `Esc` to close, `←`/`→` next file), `--search`, `--screenshot`, `--settings`.
 
 ## Dependencies (Arch Linux)

@@ -163,6 +163,24 @@ impl IslandState {
     }
 }
 
+fn focus_app_window(app_hint: &str) {
+    let hint = app_hint.to_string();
+    std::thread::spawn(move || {
+        // KDE KWin (kdotool), Hyprland (hyprctl), or X11 (wmctrl)
+        let _ = std::process::Command::new("sh")
+            .args([
+                "-c",
+                &format!(
+                    "kdotool search --name \"{0}\" windowactivate 2>/dev/null || \
+                     hyprctl dispatch focuswindow \"title:{0}\" 2>/dev/null || \
+                     wmctrl -a \"{0}\" 2>/dev/null",
+                    hint.replace('"', "")
+                ),
+            ])
+            .spawn();
+    });
+}
+
 fn check_updates(tx: EventSender) {
     std::thread::spawn(move || {
         let url = "https://api.github.com/repos/Souma-Kazuya/DynamicPerch/releases/latest";
@@ -628,7 +646,14 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                         if let Some(req) = s.agent_queue.pop_front() {
                             let choice = req.prompt.options.get(idx).cloned().unwrap_or_else(|| "Cancel".into());
                             let approved = is_approved_choice(idx, &choice);
-                            let _ = req.reply_tx.send(AgentReplyWire { approved, choice, index: idx });
+                            if approved {
+                                if let Some(hint) = &req.focus_hint {
+                                    focus_app_window(hint);
+                                }
+                            }
+                            if let Some(rtx) = req.reply_tx {
+                                let _ = rtx.send(AgentReplyWire { approved, choice, index: idx });
+                            }
                             if s.agent_queue.is_empty() {
                                 s.set_expanded(false, &win_c);
                             }
@@ -789,7 +814,14 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                     if let Some(req) = s.agent_queue.pop_front() {
                         let choice = req.prompt.options.get(idx).cloned().unwrap_or_else(|| "Cancel".into());
                         let approved = is_approved_choice(idx, &choice);
-                        let _ = req.reply_tx.send(AgentReplyWire { approved, choice, index: idx });
+                        if approved {
+                            if let Some(hint) = &req.focus_hint {
+                                focus_app_window(hint);
+                            }
+                        }
+                        if let Some(rtx) = req.reply_tx {
+                            let _ = rtx.send(AgentReplyWire { approved, choice, index: idx });
+                        }
                         if s.agent_queue.is_empty() {
                             s.set_expanded(false, &win_c);
                         }

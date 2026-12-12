@@ -100,6 +100,27 @@ pub fn open_settings_window(app: &gtk4::Application, initial: Config, tx: EventS
     loc_row.append(&loc_entry);
     loc_row.append(&loc_btn);
     gen_box.append(&loc_row);
+
+    let hooks_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let install_hooks_btn = gtk4::Button::with_label("Install AI Agent Hooks (Claude, Cursor, Gemini)");
+    let remove_hooks_btn = gtk4::Button::with_label("Remove Hooks");
+    let hooks_status = gtk4::Label::new(None);
+    hooks_status.set_xalign(0.0);
+    {
+        let st = hooks_status.clone();
+        install_hooks_btn.connect_clicked(move |_| {
+            st.set_text(&crate::agent_ipc::install_agent_hooks());
+        });
+        let st2 = hooks_status.clone();
+        remove_hooks_btn.connect_clicked(move |_| {
+            st2.set_text(&crate::agent_ipc::uninstall_agent_hooks());
+        });
+    }
+    hooks_row.append(&install_hooks_btn);
+    hooks_row.append(&remove_hooks_btn);
+    gen_box.append(&hooks_row);
+    gen_box.append(&hooks_status);
+
     notebook.append_page(&gen_box, Some(&gtk4::Label::new(Some("General"))));
 
     // 2. Appearance

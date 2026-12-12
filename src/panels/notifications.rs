@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::Local;
 
+use crate::agent_ipc::{AgentPromptWire, PendingAgentRequest};
 use crate::config::Rgba;
 use crate::events::{AppEvent, EventSender, NotifEntry, PopupKind};
 use crate::layout::RectF;
@@ -64,19 +65,33 @@ impl NotificationsPanel {
                         let summary = strings[2].clone();
                         let body = strings[3].clone();
                         if !summary.is_empty() || !body.is_empty() {
+                            let app_name = if app.is_empty() { "System".into() } else { app };
                             let entry = NotifEntry {
                                 id: next_id,
-                                app: if app.is_empty() { "System".into() } else { app },
-                                summary,
-                                body,
+                                app: app_name.clone(),
+                                summary: summary.clone(),
+                                body: body.clone(),
                                 time: Local::now().format("%-I:%M %p").to_string(),
                             };
                             next_id += 1;
-                            tx.send(AppEvent::Popup(PopupKind::Notice {
-                                icon: "🔔".into(),
-                                title: format!("{} — {}", entry.app, entry.summary),
-                                body: entry.body.clone(),
-                            }));
+                            if is_agent_confirmation_notif(&app_name, &summary, &body) {
+                                tx.send(AppEvent::AgentRequest(PendingAgentRequest {
+                                    prompt: AgentPromptWire {
+                                        agent: app_name.clone(),
+                                        title: if summary.is_empty() { "Confirmation needed".into() } else { summary },
+                                        detail: body,
+                                        options: vec!["Focus App".into(), "Dismiss".into()],
+                                    },
+                                    reply_tx: None,
+                                    focus_hint: Some(app_name),
+                                }));
+                            } else {
+                                tx.send(AppEvent::Popup(PopupKind::Notice {
+                                    icon: "🔔".into(),
+                                    title: format!("{} — {}", entry.app, entry.summary),
+                                    body: entry.body.clone(),
+                                }));
+                            }
                             tx.send(AppEvent::NotificationNew(entry));
                         }
                     }
@@ -176,5 +191,38 @@ impl Panel for NotificationsPanel {
             return true;
         }
         false
+    }
+}
+
+pub fn is_agent_confirmation_notif(app: &str, summary: &str, body: &str) -> bool {
+    let hay = format!("{app} {summary} {body}").to_lowercase();
+    let is_agent = ["claude", "codex", "cursor", "gemini", "antigravity", "grok", "opencode", "copilot"]
+        .iter()
+        .any(|k| hay.contains(k));
+    let needs_action = [
+        "permission",
+        "approval",
+        "approve",
+        "confirm",
+        "waiting",
+        "attention",
+        "action required",
+        "input",
+        "allow",
+    ]
+    .iter()
+    .any(|k| hay.contains(k));
+    is_agent && needs_action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_agent_confirmation_notifications() {
+        assert!(is_agent_confirmation_notif("Cursor", "Approval required", "Run command?"));
+        assert!(is_agent_confirmation_notif("Claude Code", "Waiting for permission", "Bash"));
+        assert!(!is_agent_confirmation_notif("Spotify", "Now Playing", "Track"));
     }
 }
