@@ -1,11 +1,13 @@
 mod agent_ipc;
 mod app;
+mod call;
 mod config;
 mod dock;
 mod events;
 mod kept;
 mod layout;
 mod panels;
+mod phone_bridge;
 mod preview;
 mod settings_win;
 mod ui;

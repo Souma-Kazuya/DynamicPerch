@@ -123,6 +123,15 @@ pub enum AppEvent {
     OpenSearch,
     TogglePause,
     StatusToast(String),
+    #[allow(dead_code)]
+    CallSignal(crate::call::CallSignal),
+    #[allow(dead_code)]
+    CallActionResult {
+        seq: u64,
+        action: crate::call::CallControlAction,
+        device_id: String,
+        result: Result<(), crate::phone_bridge::BridgeError>,
+    },
 }
 
 #[derive(Clone)]

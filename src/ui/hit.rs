@@ -94,6 +94,10 @@ pub enum Action {
     KdeSendInput,
     KdeClearNotifications,
     KdeMirrorScreen,
+    // Call controls
+    CallPickUp,
+    CallHangUp,
+    CallDismiss,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -131,5 +135,18 @@ mod tests {
         assert_eq!(hit_test(&regions, 15.0, 5.0).unwrap().action, Action::MusicNext);
         assert_eq!(hit_test(&regions, 5.0, 5.0).unwrap().action, Action::MusicPrev);
         assert!(hit_test(&regions, 50.0, 5.0).is_none());
+    }
+
+    #[test]
+    fn hit_test_call_actions() {
+        let regions = vec![
+            HitRegion { rect: RectF::new(250.0, 14.0, 74.0, 32.0), action: Action::CallPickUp, drag: false },
+            HitRegion { rect: RectF::new(330.0, 14.0, 74.0, 32.0), action: Action::CallHangUp, drag: false },
+            HitRegion { rect: RectF::new(408.0, 18.0, 22.0, 22.0), action: Action::CallDismiss, drag: false },
+        ];
+        assert_eq!(hit_test(&regions, 280.0, 25.0).unwrap().action, Action::CallPickUp);
+        assert_eq!(hit_test(&regions, 360.0, 25.0).unwrap().action, Action::CallHangUp);
+        assert_eq!(hit_test(&regions, 415.0, 25.0).unwrap().action, Action::CallDismiss);
+        assert!(hit_test(&regions, 100.0, 25.0).is_none());
     }
 }

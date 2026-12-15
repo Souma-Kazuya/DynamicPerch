@@ -40,23 +40,29 @@ pub enum SizeClass {
     Collapsed,
     Level,
     Popup,
+    CallPopup,
+    CallActive,
     Expanded,
 }
 
 #[allow(dead_code)]
 impl SizeClass {
-    pub const ALL: [SizeClass; 6] = [
+    pub const ALL: [SizeClass; 8] = [
         SizeClass::Slim,
         SizeClass::Idle,
         SizeClass::Collapsed,
         SizeClass::Level,
         SizeClass::Popup,
+        SizeClass::CallPopup,
+        SizeClass::CallActive,
         SizeClass::Expanded,
     ];
 }
 
 const LEVEL_SIZE: (f32, f32) = (230.0, 38.0);
 const POPUP_SIZE: (f32, f32) = (380.0, 60.0);
+const CALL_POPUP_SIZE: (f32, f32) = (430.0, 68.0);
+const CALL_ACTIVE_SIZE: (f32, f32) = (330.0, 38.0);
 const IDLE_WIDTH: f32 = 160.0;
 const IDLE_HEIGHT: f32 = 30.0;
 pub const OPEN_WIDTH_MIN: f32 = 520.0;
@@ -83,6 +89,17 @@ pub fn island_size_dip(cfg: &IslandCfg, size: SizeClass) -> (f32, f32) {
             let (w, h) = if size == SizeClass::Level { LEVEL_SIZE } else { POPUP_SIZE };
             ((w + 2.0 * shoulder_dip(cfg, size)).min(cfg.expanded_w), h)
         }
+        SizeClass::CallPopup | SizeClass::CallActive => {
+            let (w, h) = if size == SizeClass::CallPopup {
+                CALL_POPUP_SIZE
+            } else {
+                CALL_ACTIVE_SIZE
+            };
+            (
+                (w + 2.0 * shoulder_dip(cfg, size)).min(cfg.expanded_w.max(OPEN_WIDTH_MIN)),
+                h,
+            )
+        }
         SizeClass::Expanded => (cfg.expanded_w.max(OPEN_WIDTH_MIN), cfg.expanded_h),
     }
 }
@@ -90,8 +107,12 @@ pub fn island_size_dip(cfg: &IslandCfg, size: SizeClass) -> (f32, f32) {
 pub fn corner_radius(cfg: &IslandCfg, size: SizeClass) -> f32 {
     let (_, h) = island_size_dip(cfg, size);
     let r = match size {
-        SizeClass::Slim | SizeClass::Idle | SizeClass::Collapsed => cfg.radius_collapsed,
-        SizeClass::Level | SizeClass::Popup | SizeClass::Expanded => cfg.radius_expanded,
+        SizeClass::Slim | SizeClass::Idle | SizeClass::Collapsed | SizeClass::CallActive => {
+            cfg.radius_collapsed
+        }
+        SizeClass::Level | SizeClass::Popup | SizeClass::CallPopup | SizeClass::Expanded => {
+            cfg.radius_expanded
+        }
     };
     r.min(h / 2.0)
 }
@@ -113,7 +134,58 @@ mod tests {
         let mut cfg = IslandCfg::default();
         cfg.shape = Shape::Floating;
         assert_eq!(shoulder_dip(&cfg, SizeClass::Expanded), 0.0);
+        assert_eq!(shoulder_dip(&cfg, SizeClass::CallPopup), 0.0);
+        assert_eq!(shoulder_dip(&cfg, SizeClass::CallActive), 0.0);
         cfg.shape = Shape::Hanging;
         assert_eq!(shoulder_dip(&cfg, SizeClass::Expanded), SHOULDER_DIP);
+        assert_eq!(shoulder_dip(&cfg, SizeClass::CallPopup), SHOULDER_DIP);
+        assert_eq!(shoulder_dip(&cfg, SizeClass::CallActive), SHOULDER_DIP);
+    }
+
+    #[test]
+    fn call_sizes_and_clamping() {
+        assert_eq!(SizeClass::ALL.len(), 8);
+        assert!(SizeClass::ALL.contains(&SizeClass::CallPopup));
+        assert!(SizeClass::ALL.contains(&SizeClass::CallActive));
+
+        let mut cfg = IslandCfg::default();
+        cfg.shape = Shape::Floating;
+        assert_eq!(island_size_dip(&cfg, SizeClass::CallPopup), (430.0, 68.0));
+        assert_eq!(island_size_dip(&cfg, SizeClass::CallActive), (330.0, 38.0));
+
+        cfg.shape = Shape::Hanging;
+        assert_eq!(
+            island_size_dip(&cfg, SizeClass::CallPopup),
+            (430.0 + 2.0 * SHOULDER_DIP, 68.0)
+        );
+        assert_eq!(
+            island_size_dip(&cfg, SizeClass::CallActive),
+            (330.0 + 2.0 * SHOULDER_DIP, 38.0)
+        );
+
+        cfg.expanded_w = 200.0;
+        assert_eq!(
+            island_size_dip(&cfg, SizeClass::CallPopup),
+            (430.0 + 2.0 * SHOULDER_DIP, 68.0)
+        );
+        assert_eq!(
+            island_size_dip(&cfg, SizeClass::CallActive),
+            (330.0 + 2.0 * SHOULDER_DIP, 38.0)
+        );
+        cfg.shape = Shape::Floating;
+        assert_eq!(island_size_dip(&cfg, SizeClass::CallPopup), (430.0, 68.0));
+        assert_eq!(island_size_dip(&cfg, SizeClass::CallActive), (330.0, 38.0));
+    }
+
+    #[test]
+    fn call_corner_radii_match_spec_and_clamp() {
+        let mut cfg = IslandCfg::default();
+        assert_eq!(corner_radius(&cfg, SizeClass::CallPopup), cfg.radius_expanded);
+        assert_eq!(corner_radius(&cfg, SizeClass::CallActive), cfg.radius_collapsed);
+
+        cfg.radius_expanded = 60.0;
+        cfg.radius_collapsed = 30.0;
+        assert_eq!(corner_radius(&cfg, SizeClass::CallPopup), 34.0);
+        assert_eq!(corner_radius(&cfg, SizeClass::CallActive), 19.0);
     }
 }

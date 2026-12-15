@@ -159,6 +159,7 @@ pub struct Ctx<'a> {
     pub cfg: &'a Config,
     pub tx: &'a EventSender,
     pub hover: Option<(f32, f32)>,
+    pub call: &'a crate::call::CallState,
 }
 
 pub struct StripIndicator {

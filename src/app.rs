@@ -4,6 +4,8 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
@@ -13,11 +15,13 @@ use gtk4::{cairo, gdk, gio, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 use crate::agent_ipc::{AgentReplyWire, PendingAgentRequest, is_approved_choice, to_notice};
-use crate::config::{Config, Idle, Theme, ThemePreset, load_config, save_config};
+use crate::call::{CallControlAction, CallInfo, CallSignal, CallState, CallTracker, CallTransition};
+use crate::config::{Config, Idle, PhoneBridgeCfg, Rgba, Theme, ThemePreset, load_config, save_config};
 use crate::dock::DockHandle;
 use crate::events::{AppEvent, EventSender, PopupKind};
 use crate::layout::{RectF, SizeClass, corner_radius, island_size_dip, shoulder_dip};
 use crate::panels::{Ctx, Panel, PanelId, make_panel, panel_order};
+use crate::phone_bridge::{CompositePhoneBridge, PhoneBridge};
 use crate::settings_win::open_settings_window;
 use crate::ui::hit::{Action, HitRegion, drag_action, hit_test};
 use crate::ui::painter::{Align, Painter, TextStyle};
@@ -51,6 +55,79 @@ struct IslandState {
     update_offer: Option<crate::updater::ReleaseInfo>,
     dock: DockHandle,
     layer_shell: bool,
+    call_tracker: CallTracker,
+    phone_bridge: Arc<CompositePhoneBridge>,
+    reconcile_in_flight: Arc<AtomicBool>,
+}
+
+struct ResetBoolOnDrop(Arc<AtomicBool>);
+
+impl Drop for ResetBoolOnDrop {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_desired_size_class(
+    expanded: bool,
+    has_pending_drop: bool,
+    has_agent_queue: bool,
+    call: &CallState,
+    paused: bool,
+    active_popup: Option<&PopupKind>,
+    has_strip_indicator: bool,
+    idle: Idle,
+) -> SizeClass {
+    if expanded || has_pending_drop || has_agent_queue {
+        return SizeClass::Expanded;
+    }
+    if call.is_incoming() {
+        return SizeClass::CallPopup;
+    }
+    if call.is_active() {
+        return SizeClass::CallActive;
+    }
+    if paused {
+        return SizeClass::Slim;
+    }
+    if let Some(kind) = active_popup {
+        return match kind {
+            PopupKind::Level { .. } => SizeClass::Level,
+            PopupKind::Notice { .. } => SizeClass::Popup,
+        };
+    }
+    if has_strip_indicator {
+        SizeClass::Collapsed
+    } else {
+        match idle {
+            Idle::Line => SizeClass::Slim,
+            Idle::Clock | Idle::Pill => SizeClass::Collapsed,
+        }
+    }
+}
+
+fn should_accept_transient_popup(expanded: bool, paused: bool, call: &CallState) -> bool {
+    !expanded && !paused && call.is_idle()
+}
+
+fn should_show_call_dismiss(info: &CallInfo, bridge_cfg: &PhoneBridgeCfg) -> bool {
+    let hangup_cmd_unset = bridge_cfg
+        .hangup_cmd
+        .as_ref()
+        .is_none_or(|s| s.trim().is_empty());
+    info.last_error.is_some()
+        || (info.notif_public_id.is_none()
+            && info.hangup_action.is_none()
+            && !info.adb_tracked
+            && hangup_cmd_unset)
+}
+
+fn format_call_duration(connected_at: Option<Instant>, now: Instant) -> String {
+    let secs = connected_at
+        .map(|t| now.saturating_duration_since(t).as_secs())
+        .unwrap_or(0);
+    format!("{:02}:{:02}", secs / 60, secs % 60)
 }
 
 impl IslandState {
@@ -64,26 +141,96 @@ impl IslandState {
     }
 
     fn desired_size_class(&self) -> SizeClass {
-        if self.cfg.island.paused {
-            return SizeClass::Slim;
-        }
-        if self.expanded || self.pending_drop.is_some() || !self.agent_queue.is_empty() {
-            return SizeClass::Expanded;
-        }
-        if let Some((kind, _)) = &self.active_popup {
-            return match kind {
-                PopupKind::Level { .. } => SizeClass::Level,
-                PopupKind::Notice { .. } => SizeClass::Popup,
-            };
-        }
         let has_ind = self.panels.iter().any(|p| p.strip_indicator().is_some());
-        if has_ind {
-            SizeClass::Collapsed
-        } else {
-            match self.cfg.island.idle {
-                Idle::Line => SizeClass::Slim,
-                Idle::Clock | Idle::Pill => SizeClass::Collapsed,
+        compute_desired_size_class(
+            self.expanded,
+            self.pending_drop.is_some(),
+            !self.agent_queue.is_empty(),
+            self.call_tracker.state(),
+            self.cfg.island.paused,
+            self.active_popup.as_ref().map(|(k, _)| k),
+            has_ind,
+            self.cfg.island.idle,
+        )
+    }
+
+    fn apply_call_signal(&mut self, sig: CallSignal) -> CallTransition {
+        let tr = self.call_tracker.apply(sig);
+        if tr.entered_incoming() || tr.entered_active() {
+            self.active_popup = None;
+        }
+        if tr.entered_incoming() {
+            self.hover_enter_at = None;
+        }
+        if let Some(msg) = tr.toast() {
+            self.toast = Some((msg.to_string(), Instant::now()));
+        }
+        if tr.reconcile_now() {
+            self.spawn_reconcile();
+        }
+        if tr.is_changed() {
+            self.sync_target();
+        }
+        tr
+    }
+
+    fn spawn_reconcile(&mut self) {
+        let Some(info) = self.call_tracker.state().info().cloned() else {
+            return;
+        };
+        if self.reconcile_in_flight.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let flag = self.reconcile_in_flight.clone();
+        let bridge = self.phone_bridge.clone();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let _guard = ResetBoolOnDrop(flag);
+            if let Some(sig) = bridge.reconcile(&info) {
+                tx.send(AppEvent::CallSignal(sig));
             }
+        });
+    }
+
+    fn handle_call_action(&mut self, action: &Action) -> bool {
+        match action {
+            Action::CallDismiss => self.apply_call_signal(CallSignal::LocalDismiss).is_changed(),
+            Action::CallPickUp | Action::CallHangUp => {
+                let ctrl = match action {
+                    Action::CallPickUp => CallControlAction::PickUp,
+                    Action::CallHangUp => CallControlAction::HangUp,
+                    _ => return false,
+                };
+                let Some(info) = self.call_tracker.state().info().cloned() else {
+                    return false;
+                };
+                if info.pending_action.is_some() {
+                    return false;
+                }
+                if ctrl == CallControlAction::PickUp && !self.call_tracker.state().is_incoming() {
+                    return false;
+                }
+                let seq = info.seq;
+                let device_id = info.device_id.clone();
+                self.apply_call_signal(CallSignal::ActionDispatched { seq, action: ctrl });
+
+                let bridge = self.phone_bridge.clone();
+                let tx = self.tx.clone();
+                std::thread::spawn(move || {
+                    let result = match ctrl {
+                        CallControlAction::PickUp => bridge.pick_up(&info),
+                        CallControlAction::HangUp => bridge.hang_up(&info),
+                    };
+                    tx.send(AppEvent::CallActionResult {
+                        seq,
+                        action: ctrl,
+                        device_id,
+                        result,
+                    });
+                });
+                true
+            }
+            _ => false,
         }
     }
 
@@ -130,7 +277,8 @@ impl IslandState {
         let cfg = &self.cfg;
         let tx = &self.tx;
         let hover = self.hover;
-        let mut ctx = Ctx { cfg, tx, hover };
+        let call = self.call_tracker.state();
+        let mut ctx = Ctx { cfg, tx, hover, call };
         if open {
             self.panels[self.active].on_open(&mut ctx);
         } else {
@@ -220,6 +368,10 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
     }
 
     // Start background services
+    let phone_bridge = Arc::new(CompositePhoneBridge::new(cfg.phone_bridge.clone()));
+    if cfg.phone_bridge.enabled {
+        crate::phone_bridge::start_call_monitor(tx.clone(), phone_bridge.clone());
+    }
     crate::agent_ipc::start_server(tx.clone());
     crate::panels::notifications::NotificationsPanel::start_listener(&tx);
     if cfg.general.clipboard_watcher {
@@ -258,6 +410,9 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
         update_offer: None,
         dock,
         layer_shell,
+        call_tracker: CallTracker::new(),
+        phone_bridge,
+        reconcile_in_flight: Arc::new(AtomicBool::new(false)),
     }));
 
     if args.iter().any(|a| a == "--settings") {
@@ -301,6 +456,23 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
 
             // Slim thin-line mode
             if sc == SizeClass::Slim && !s.expanded {
+                return;
+            }
+
+            // Interactive Call UI (checked before collapsed idle/clock so clock never bleeds through)
+            if !s.call_tracker.state().is_idle() && (!s.expanded || s.cur_h < 90.0) {
+                let mut hits = Vec::new();
+                let hov = |r: RectF| s.hover.is_some_and(|(x, y)| r.contains(x, y));
+                match s.call_tracker.state() {
+                    CallState::Incoming(info) => {
+                        draw_call_popup(&p, rect, sh, info, &s.cfg.phone_bridge, &mut hits, &hov);
+                    }
+                    CallState::Active(info) => {
+                        draw_call_active_pill(&p, rect, sh, info, &s.cfg.phone_bridge, &mut hits, &hov);
+                    }
+                    CallState::Idle => {}
+                }
+                s.hits = hits;
                 return;
             }
 
@@ -469,7 +641,23 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                 return;
             }
 
-            // Expanded view: Tab strip + active panel
+            // Expanded view: optional persistent call banner + Tab strip + active panel
+            let call_bar_offset = if !s.call_tracker.state().is_idle() {
+                let hov = |r: RectF| s.hover.is_some_and(|(x, y)| r.contains(x, y));
+                draw_expanded_call_banner(
+                    &p,
+                    RectF::new(inner.x, inner.y, inner.w, 34.0),
+                    s.call_tracker.state(),
+                    &s.cfg.phone_bridge,
+                    &mut hits,
+                    &hov,
+                );
+                38.0
+            } else {
+                0.0
+            };
+
+            let tab_y = inner.y + call_bar_offset;
             let tab_h = 30.0;
             let update_w = if s.update_offer.is_some() { 64.0 } else { 0.0 };
             let n = s.panels.len().max(1) as f32;
@@ -480,7 +668,7 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
             let tab_x0 = inner.x + ((avail_w - total_w) / 2.0).max(0.0);
 
             for (i, pan) in s.panels.iter().enumerate() {
-                let tr = RectF::new(tab_x0 + i as f32 * (tab_w + gap), inner.y, tab_w, tab_h);
+                let tr = RectF::new(tab_x0 + i as f32 * (tab_w + gap), tab_y, tab_w, tab_h);
                 let active = i == s.active;
                 let hov = s.hover.is_some_and(|(x, y)| tr.contains(x, y));
                 let bg = if active {
@@ -508,20 +696,30 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
             }
 
             if let Some(info) = &s.update_offer {
-                let ur = RectF::new(inner.x + inner.w - 60.0, inner.y + 3.0, 60.0, 24.0);
+                let ur = RectF::new(inner.x + inner.w - 60.0, tab_y + 3.0, 60.0, 24.0);
                 let hov = s.hover.is_some_and(|(x, y)| ur.contains(x, y));
                 p.button(ur, &format!("↑ v{}", info.version), true, hov);
                 hits.push(HitRegion { rect: ur, action: Action::OpenUpdate, drag: false });
             }
 
-            let content = RectF::new(inner.x, inner.y + tab_h + 12.0, inner.w, inner.h - tab_h - 12.0);
+            let content = RectF::new(
+                inner.x,
+                tab_y + tab_h + 12.0,
+                inner.w,
+                (inner.h - call_bar_offset - tab_h - 12.0).max(40.0),
+            );
             let mut p = Painter::new(cr, &theme);
-            let hover = s.hover;
-            let cfg = s.cfg.clone();
-            let tx = s.tx.clone();
-            let ctx = Ctx { cfg: &cfg, tx: &tx, hover };
-            let active_idx = s.active;
-            s.panels[active_idx].draw(&mut p, content, &mut hits, &ctx);
+            {
+                let st_mut = &mut *s;
+                let ctx = Ctx {
+                    cfg: &st_mut.cfg,
+                    tx: &st_mut.tx,
+                    hover: st_mut.hover,
+                    call: st_mut.call_tracker.state(),
+                };
+                let active_idx = st_mut.active;
+                st_mut.panels[active_idx].draw(&mut p, content, &mut hits, &ctx);
+            }
 
             if let Some((msg, at)) = &s.toast {
                 if at.elapsed() < Duration::from_secs(2) {
@@ -549,7 +747,11 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
             s.pointer_inside = true;
             s.hover = Some((x as f32, y as f32));
             s.hover_leave_at = None;
-            if !s.expanded && !s.cfg.island.paused && s.hover_enter_at.is_none() {
+            if s.call_tracker.state().is_incoming()
+                || hit_test(&s.hits, x as f32, y as f32).is_some()
+            {
+                s.hover_enter_at = None;
+            } else if !s.expanded && !s.cfg.island.paused && s.hover_enter_at.is_none() {
                 s.hover_enter_at = Some(Instant::now());
             }
             area_c.queue_draw();
@@ -561,15 +763,29 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
         motion.connect_motion(move |_, x, y| {
             let mut s = st.borrow_mut();
             s.hover = Some((x as f32, y as f32));
+            if s.call_tracker.state().is_incoming()
+                || hit_test(&s.hits, x as f32, y as f32).is_some()
+            {
+                s.hover_enter_at = None;
+            } else if !s.expanded
+                && !s.cfg.island.paused
+                && s.pointer_inside
+                && s.hover_enter_at.is_none()
+            {
+                s.hover_enter_at = Some(Instant::now());
+            }
             if let Some((r, base)) = s.dragging_action.clone() {
                 let f = ((x as f32 - r.x) / r.w.max(1.0)).clamp(0.0, 1.0);
                 let act = drag_action(&base, f);
-                let cfg = s.cfg.clone();
-                let tx = s.tx.clone();
-                let hover = s.hover;
-                let mut ctx = Ctx { cfg: &cfg, tx: &tx, hover };
-                let idx = s.active;
-                s.panels[idx].on_action(&act, &mut ctx);
+                let st_mut = &mut *s;
+                let mut ctx = Ctx {
+                    cfg: &st_mut.cfg,
+                    tx: &st_mut.tx,
+                    hover: st_mut.hover,
+                    call: st_mut.call_tracker.state(),
+                };
+                let idx = st_mut.active;
+                st_mut.panels[idx].on_action(&act, &mut ctx);
             }
             area_c.queue_draw();
         });
@@ -615,14 +831,16 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
         click.connect_pressed(move |_, _n, x, y| {
             area_c.grab_focus();
             let mut s = st.borrow_mut();
-            if !s.expanded {
-                s.cfg.island.paused = false;
-                s.set_expanded(true, &win_c);
-                area_c.queue_draw();
-                return;
-            }
             let hit = hit_test(&s.hits, x as f32, y as f32).cloned();
             if let Some(h) = hit {
+                if s.handle_call_action(&h.action) {
+                    area_c.queue_draw();
+                    return;
+                }
+                if !s.expanded {
+                    area_c.queue_draw();
+                    return;
+                }
                 match h.action {
                     Action::OpenUpdate => {
                         if let Some(info) = s.update_offer.take() {
@@ -651,11 +869,14 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                         if let Some(paths) = s.pending_drop.take() {
                             if let Some(pos) = s.panels.iter().position(|p| p.id() == PanelId::Shelf) {
                                 s.active = pos;
-                                let cfg = s.cfg.clone();
-                                let tx = s.tx.clone();
-                                let hover = s.hover;
-                                let mut ctx = Ctx { cfg: &cfg, tx: &tx, hover };
-                                s.panels[pos].on_files_dropped(paths, &mut ctx);
+                                let st_mut = &mut *s;
+                                let mut ctx = Ctx {
+                                    cfg: &st_mut.cfg,
+                                    tx: &st_mut.tx,
+                                    hover: st_mut.hover,
+                                    call: st_mut.call_tracker.state(),
+                                };
+                                st_mut.panels[pos].on_files_dropped(paths, &mut ctx);
                             }
                         }
                     }
@@ -663,11 +884,14 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                         if let Some(paths) = s.pending_drop.take() {
                             if let Some(pos) = s.panels.iter().position(|p| p.id() == PanelId::Tools) {
                                 s.active = pos;
-                                let cfg = s.cfg.clone();
-                                let tx = s.tx.clone();
-                                let hover = s.hover;
-                                let mut ctx = Ctx { cfg: &cfg, tx: &tx, hover };
-                                s.panels[pos].on_files_dropped(paths, &mut ctx);
+                                let st_mut = &mut *s;
+                                let mut ctx = Ctx {
+                                    cfg: &st_mut.cfg,
+                                    tx: &st_mut.tx,
+                                    hover: st_mut.hover,
+                                    call: st_mut.call_tracker.state(),
+                                };
+                                st_mut.panels[pos].on_files_dropped(paths, &mut ctx);
                             }
                         }
                     }
@@ -687,14 +911,17 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                     Action::SelectTab(id) => {
                         if let Some(pos) = s.panels.iter().position(|p| p.id() == id) {
                             if pos != s.active {
-                                let cfg = s.cfg.clone();
-                                let tx = s.tx.clone();
-                                let hover = s.hover;
-                                let mut ctx = Ctx { cfg: &cfg, tx: &tx, hover };
-                                let old = s.active;
-                                s.panels[old].on_close(&mut ctx);
-                                s.active = pos;
-                                s.panels[pos].on_open(&mut ctx);
+                                let st_mut = &mut *s;
+                                let mut ctx = Ctx {
+                                    cfg: &st_mut.cfg,
+                                    tx: &st_mut.tx,
+                                    hover: st_mut.hover,
+                                    call: st_mut.call_tracker.state(),
+                                };
+                                let old = st_mut.active;
+                                st_mut.panels[old].on_close(&mut ctx);
+                                st_mut.active = pos;
+                                st_mut.panels[pos].on_open(&mut ctx);
                             }
                         }
                     }
@@ -702,22 +929,37 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                         s.dragging_action = Some((h.rect, h.action.clone()));
                         let f = ((x as f32 - h.rect.x) / h.rect.w.max(1.0)).clamp(0.0, 1.0);
                         let act = drag_action(&h.action, f);
-                        let cfg = s.cfg.clone();
-                        let tx = s.tx.clone();
-                        let hover = s.hover;
-                        let mut ctx = Ctx { cfg: &cfg, tx: &tx, hover };
-                        let idx = s.active;
-                        s.panels[idx].on_action(&act, &mut ctx);
+                        let st_mut = &mut *s;
+                        let mut ctx = Ctx {
+                            cfg: &st_mut.cfg,
+                            tx: &st_mut.tx,
+                            hover: st_mut.hover,
+                            call: st_mut.call_tracker.state(),
+                        };
+                        let idx = st_mut.active;
+                        st_mut.panels[idx].on_action(&act, &mut ctx);
                     }
                     _ => {
-                        let cfg = s.cfg.clone();
-                        let tx = s.tx.clone();
-                        let hover = s.hover;
-                        let mut ctx = Ctx { cfg: &cfg, tx: &tx, hover };
-                        let idx = s.active;
-                        s.panels[idx].on_action(&h.action, &mut ctx);
+                        let st_mut = &mut *s;
+                        let mut ctx = Ctx {
+                            cfg: &st_mut.cfg,
+                            tx: &st_mut.tx,
+                            hover: st_mut.hover,
+                            call: st_mut.call_tracker.state(),
+                        };
+                        let idx = st_mut.active;
+                        st_mut.panels[idx].on_action(&h.action, &mut ctx);
                     }
                 }
+                area_c.queue_draw();
+                return;
+            }
+            if !s.expanded {
+                if s.call_tracker.state().is_incoming() {
+                    return;
+                }
+                s.cfg.island.paused = false;
+                s.set_expanded(true, &win_c);
                 area_c.queue_draw();
             }
         });
@@ -824,12 +1066,15 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                 return glib::Propagation::Stop;
             }
             let ch = key.to_unicode();
-            let cfg = s.cfg.clone();
-            let tx = s.tx.clone();
-            let hover = s.hover;
-            let mut ctx = Ctx { cfg: &cfg, tx: &tx, hover };
-            let idx = s.active;
-            if s.panels[idx].on_key(key, ch, mods, &mut ctx) {
+            let st_mut = &mut *s;
+            let mut ctx = Ctx {
+                cfg: &st_mut.cfg,
+                tx: &st_mut.tx,
+                hover: st_mut.hover,
+                call: st_mut.call_tracker.state(),
+            };
+            let idx = st_mut.active;
+            if st_mut.panels[idx].on_key(key, ch, mods, &mut ctx) {
                 area_c.queue_draw();
                 return glib::Propagation::Stop;
             }
@@ -892,7 +1137,11 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
             for ev in events {
                 if let AppEvent::AgentRequest(req) = ev {
                     if req.prompt.options.is_empty() {
-                        if !s.expanded && !s.cfg.island.paused {
+                        if should_accept_transient_popup(
+                            s.expanded,
+                            s.cfg.island.paused,
+                            s.call_tracker.state(),
+                        ) {
                             s.active_popup = Some((to_notice(&req.prompt), Instant::now()));
                             s.sync_target();
                             dirty = true;
@@ -912,9 +1161,35 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                         dirty = true;
                     }
                     AppEvent::Popup(kind) => {
-                        if !s.expanded && !s.cfg.island.paused {
+                        if should_accept_transient_popup(
+                            s.expanded,
+                            s.cfg.island.paused,
+                            s.call_tracker.state(),
+                        ) {
                             s.active_popup = Some((kind.clone(), Instant::now()));
                             s.sync_target();
+                            dirty = true;
+                        }
+                    }
+                    AppEvent::CallSignal(sig) => {
+                        if s.apply_call_signal(sig.clone()).is_changed() {
+                            dirty = true;
+                        }
+                    }
+                    AppEvent::CallActionResult {
+                        seq,
+                        action,
+                        device_id,
+                        result,
+                    } => {
+                        if s.apply_call_signal(CallSignal::ActionResult {
+                            seq: *seq,
+                            action: *action,
+                            device_id: device_id.clone(),
+                            result: result.clone(),
+                        })
+                        .is_changed()
+                        {
                             dirty = true;
                         }
                     }
@@ -944,6 +1219,10 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                     }
                     AppEvent::ConfigUpdated(new_cfg) => {
                         s.cfg = *new_cfg.clone();
+                        s.phone_bridge.update_config(s.cfg.phone_bridge.clone());
+                        if s.cfg.phone_bridge.enabled {
+                            crate::phone_bridge::start_call_monitor(s.tx.clone(), s.phone_bridge.clone());
+                        }
                         s.rebuild_panels();
                         s.dock.update_config(s.cfg.clone());
                         s.sync_target();
@@ -969,11 +1248,14 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                     }
                     _ => {}
                 }
-                let cfg = s.cfg.clone();
-                let tx = s.tx.clone();
-                let hover = s.hover;
-                let mut ctx = Ctx { cfg: &cfg, tx: &tx, hover };
-                for pan in &mut s.panels {
+                let st_mut = &mut *s;
+                let mut ctx = Ctx {
+                    cfg: &st_mut.cfg,
+                    tx: &st_mut.tx,
+                    hover: st_mut.hover,
+                    call: st_mut.call_tracker.state(),
+                };
+                for pan in &mut st_mut.panels {
                     if pan.on_event(&ev, &mut ctx) {
                         dirty = true;
                     }
@@ -981,7 +1263,12 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
             }
 
             // Hover-to-open
-            if !s.expanded && !s.cfg.island.paused {
+            if s.call_tracker.state().is_incoming()
+                || s.hover.is_some_and(|(hx, hy)| hit_test(&s.hits, hx, hy).is_some())
+            {
+                s.hover_enter_at = None;
+            }
+            if !s.expanded && !s.cfg.island.paused && !s.call_tracker.state().is_incoming() {
                 if let Some(t) = s.hover_enter_at {
                     if t.elapsed() >= Duration::from_millis(s.cfg.island.hover_delay_ms as u64) {
                         s.hover_enter_at = None;
@@ -1102,6 +1389,10 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
             });
 
             ticks = ticks.wrapping_add(1);
+            s.apply_call_signal(CallSignal::TickTimeoutCheck(Instant::now()));
+            if !s.call_tracker.state().is_idle() && ticks % 2 == 0 {
+                s.spawn_reconcile();
+            }
             if ticks % 10 == 0 {
                 crate::panels::kdeconnect::KdeConnectPanel::poll_once(&tx);
             }
@@ -1117,4 +1408,657 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
 
     win.present();
     state.borrow().update_input_region(&win);
+}
+
+fn draw_call_pill_button<F: Fn(RectF) -> bool>(
+    p: &Painter,
+    r: RectF,
+    label: &str,
+    bg: Rgba,
+    bg_hover: Rgba,
+    border: Rgba,
+    fg: Rgba,
+    hov: &F,
+) {
+    p.fill_round(r, 8.0, if hov(r) { bg_hover } else { bg });
+    p.stroke_round(r, 8.0, border, 1.0);
+    p.text(
+        r,
+        label,
+        TextStyle {
+            size: 11.5,
+            bold: true,
+            color: fg,
+            align: Align::Center,
+            ..Default::default()
+        },
+    );
+}
+
+fn draw_call_popup<F: Fn(RectF) -> bool>(
+    p: &Painter,
+    rect: RectF,
+    sh: f32,
+    info: &CallInfo,
+    bridge_cfg: &PhoneBridgeCfg,
+    hits: &mut Vec<HitRegion>,
+    hov: &F,
+) {
+    let inner = RectF::new(
+        rect.x + sh + 14.0,
+        rect.y + 8.0,
+        (rect.w - 2.0 * (sh + 14.0)).max(80.0),
+        (rect.h - 16.0).max(32.0),
+    );
+    let show_dismiss = should_show_call_dismiss(info, bridge_cfg);
+    let mut right_edge = inner.x + inner.w;
+
+    if show_dismiss {
+        let dis_r = RectF::new(right_edge - 24.0, inner.y + (inner.h - 24.0) / 2.0, 24.0, 24.0);
+        p.button(dis_r, "✕", false, hov(dis_r));
+        hits.push(HitRegion { rect: dis_r, action: Action::CallDismiss, drag: false });
+        right_edge = dis_r.x - 6.0;
+    }
+
+    let btn_h = 30.0f32.min(inner.h);
+    let btn_y = inner.y + (inner.h - btn_h) / 2.0;
+    let hang_w = 74.0;
+    let pick_w = 74.0;
+    let gap = 6.0;
+
+    let hang_r = RectF::new(right_edge - hang_w, btn_y, hang_w, btn_h);
+    let hang_lbl = if info.pending_action == Some(CallControlAction::HangUp) {
+        "..."
+    } else {
+        "Hang Up"
+    };
+    draw_call_pill_button(
+        p,
+        hang_r,
+        hang_lbl,
+        Rgba(0xEF, 0x44, 0x44, 0x45),
+        Rgba(0xEF, 0x44, 0x44, 0x70),
+        Rgba(0xEF, 0x44, 0x44, 0xB0),
+        Rgba(0xFC, 0xA5, 0xA5, 0xFF),
+        hov,
+    );
+    hits.push(HitRegion { rect: hang_r, action: Action::CallHangUp, drag: false });
+
+    let pick_r = RectF::new(hang_r.x - gap - pick_w, btn_y, pick_w, btn_h);
+    let pick_lbl = if info.pending_action == Some(CallControlAction::PickUp) {
+        "..."
+    } else {
+        "Pick Up"
+    };
+    draw_call_pill_button(
+        p,
+        pick_r,
+        pick_lbl,
+        p.theme.ok.with_alpha(0x40),
+        p.theme.ok.with_alpha(0x68),
+        p.theme.ok.with_alpha(0xB0),
+        p.theme.ok,
+        hov,
+    );
+    hits.push(HitRegion { rect: pick_r, action: Action::CallPickUp, drag: false });
+
+    let icon_r = RectF::new(inner.x, inner.y + (inner.h - 32.0) / 2.0, 32.0, 32.0);
+    p.fill_round(icon_r, 16.0, p.theme.ok.with_alpha(0x30));
+    p.text(
+        icon_r,
+        "📞",
+        TextStyle {
+            size: 14.0,
+            color: p.theme.ok,
+            align: Align::Center,
+            ..Default::default()
+        },
+    );
+
+    let text_x = icon_r.x + icon_r.w + 8.0;
+    let text_w = (pick_r.x - 8.0 - text_x).max(40.0);
+    p.text(
+        RectF::new(text_x, inner.y + 4.0, text_w, 20.0),
+        &info.caller_name,
+        TextStyle {
+            size: 13.5,
+            bold: true,
+            color: p.theme.text,
+            ..Default::default()
+        },
+    );
+
+    let sub = if let Some(err) = &info.last_error {
+        err.clone()
+    } else if info.pending_action == Some(CallControlAction::PickUp) {
+        "Answering on phone...".into()
+    } else if info.pending_action == Some(CallControlAction::HangUp) {
+        "Declining call...".into()
+    } else if !info.number.is_empty() && info.number != info.caller_name {
+        format!("Incoming · {} · {}", info.number, info.device_name)
+    } else {
+        format!("Incoming call · {}", info.device_name)
+    };
+    p.text(
+        RectF::new(text_x, inner.y + 24.0, text_w, 18.0),
+        &sub,
+        TextStyle {
+            size: 11.0,
+            color: if info.last_error.is_some() { p.theme.warn } else { p.theme.muted },
+            ..Default::default()
+        },
+    );
+}
+
+fn draw_call_active_pill<F: Fn(RectF) -> bool>(
+    p: &Painter,
+    rect: RectF,
+    sh: f32,
+    info: &CallInfo,
+    bridge_cfg: &PhoneBridgeCfg,
+    hits: &mut Vec<HitRegion>,
+    hov: &F,
+) {
+    let inner = RectF::new(
+        rect.x + sh + 12.0,
+        rect.y + 5.0,
+        (rect.w - 2.0 * (sh + 12.0)).max(80.0),
+        (rect.h - 10.0).max(20.0),
+    );
+    let show_dismiss = should_show_call_dismiss(info, bridge_cfg);
+    let mut right_edge = inner.x + inner.w;
+
+    if show_dismiss {
+        let dis_r = RectF::new(right_edge - 22.0, inner.y + (inner.h - 22.0) / 2.0, 22.0, 22.0);
+        p.button(dis_r, "✕", false, hov(dis_r));
+        hits.push(HitRegion { rect: dis_r, action: Action::CallDismiss, drag: false });
+        right_edge = dis_r.x - 4.0;
+    }
+
+    let hang_w = 72.0;
+    let hang_h = 24.0f32.min(inner.h);
+    let hang_r = RectF::new(right_edge - hang_w, inner.y + (inner.h - hang_h) / 2.0, hang_w, hang_h);
+    let hang_lbl = if info.pending_action == Some(CallControlAction::HangUp) {
+        "..."
+    } else {
+        "Hang Up"
+    };
+    draw_call_pill_button(
+        p,
+        hang_r,
+        hang_lbl,
+        Rgba(0xEF, 0x44, 0x44, 0x45),
+        Rgba(0xEF, 0x44, 0x44, 0x70),
+        Rgba(0xEF, 0x44, 0x44, 0xB0),
+        Rgba(0xFC, 0xA5, 0xA5, 0xFF),
+        hov,
+    );
+    hits.push(HitRegion { rect: hang_r, action: Action::CallHangUp, drag: false });
+
+    let dur_w = 42.0;
+    let dur_r = RectF::new(hang_r.x - 6.0 - dur_w, inner.y, dur_w, inner.h);
+    let dur = format_call_duration(info.connected_at, Instant::now());
+    p.text(
+        dur_r,
+        &dur,
+        TextStyle {
+            size: 11.5,
+            bold: true,
+            mono: true,
+            color: p.theme.ok,
+            align: Align::Right,
+            ..Default::default()
+        },
+    );
+
+    p.circle(inner.x + 6.0, inner.y + inner.h / 2.0, 4.0, p.theme.ok);
+    let caller_x = inner.x + 15.0;
+    let caller_w = (dur_r.x - 4.0 - caller_x).max(40.0);
+    let title = if info.last_error.is_some() {
+        format!("{} · Err", info.caller_name)
+    } else {
+        info.caller_name.clone()
+    };
+    p.text(
+        RectF::new(caller_x, inner.y, caller_w, inner.h),
+        &title,
+        TextStyle {
+            size: 12.0,
+            bold: true,
+            color: if info.last_error.is_some() { p.theme.warn } else { p.theme.text },
+            ..Default::default()
+        },
+    );
+}
+
+fn draw_expanded_call_banner<F: Fn(RectF) -> bool>(
+    p: &Painter,
+    bar: RectF,
+    call: &CallState,
+    bridge_cfg: &PhoneBridgeCfg,
+    hits: &mut Vec<HitRegion>,
+    hov: &F,
+) {
+    let Some(info) = call.info() else {
+        return;
+    };
+    let is_incoming = call.is_incoming();
+    p.fill_round(bar, 8.0, p.theme.surface);
+    p.stroke_round(
+        bar,
+        8.0,
+        if is_incoming {
+            p.theme.ok.with_alpha(0x88)
+        } else {
+            p.theme.accent.with_alpha(0x68)
+        },
+        1.0,
+    );
+
+    let show_dismiss = should_show_call_dismiss(info, bridge_cfg);
+    let mut right_edge = bar.x + bar.w - 6.0;
+    let btn_h = 24.0;
+    let btn_y = bar.y + (bar.h - btn_h) / 2.0;
+
+    if show_dismiss {
+        let dis_r = RectF::new(right_edge - 22.0, btn_y, 22.0, btn_h);
+        p.button(dis_r, "✕", false, hov(dis_r));
+        hits.push(HitRegion { rect: dis_r, action: Action::CallDismiss, drag: false });
+        right_edge = dis_r.x - 6.0;
+    }
+
+    let hang_w = 68.0;
+    let hang_r = RectF::new(right_edge - hang_w, btn_y, hang_w, btn_h);
+    let hang_lbl = if info.pending_action == Some(CallControlAction::HangUp) {
+        "..."
+    } else {
+        "Hang Up"
+    };
+    draw_call_pill_button(
+        p,
+        hang_r,
+        hang_lbl,
+        Rgba(0xEF, 0x44, 0x44, 0x45),
+        Rgba(0xEF, 0x44, 0x44, 0x70),
+        Rgba(0xEF, 0x44, 0x44, 0xB0),
+        Rgba(0xFC, 0xA5, 0xA5, 0xFF),
+        hov,
+    );
+    hits.push(HitRegion { rect: hang_r, action: Action::CallHangUp, drag: false });
+    right_edge = hang_r.x - 6.0;
+
+    if is_incoming {
+        let pick_w = 68.0;
+        let pick_r = RectF::new(right_edge - pick_w, btn_y, pick_w, btn_h);
+        let pick_lbl = if info.pending_action == Some(CallControlAction::PickUp) {
+            "..."
+        } else {
+            "Pick Up"
+        };
+        draw_call_pill_button(
+            p,
+            pick_r,
+            pick_lbl,
+            p.theme.ok.with_alpha(0x40),
+            p.theme.ok.with_alpha(0x68),
+            p.theme.ok.with_alpha(0xB0),
+            p.theme.ok,
+            hov,
+        );
+        hits.push(HitRegion { rect: pick_r, action: Action::CallPickUp, drag: false });
+        right_edge = pick_r.x - 8.0;
+    } else {
+        let dur_w = 42.0;
+        let dur_r = RectF::new(right_edge - dur_w, bar.y, dur_w, bar.h);
+        p.text(
+            dur_r,
+            &format_call_duration(info.connected_at, Instant::now()),
+            TextStyle {
+                size: 11.5,
+                bold: true,
+                mono: true,
+                color: p.theme.ok,
+                align: Align::Right,
+                ..Default::default()
+            },
+        );
+        right_edge = dur_r.x - 6.0;
+    }
+
+    p.circle(bar.x + 12.0, bar.y + bar.h / 2.0, 4.0, p.theme.ok);
+    let label_x = bar.x + 22.0;
+    let label_w = (right_edge - label_x).max(40.0);
+    let summary = if let Some(err) = &info.last_error {
+        format!("{} · {}", info.caller_name, err)
+    } else if is_incoming {
+        format!("Incoming · {} · {}", info.caller_name, info.device_name)
+    } else {
+        format!("On call · {} · {}", info.caller_name, info.device_name)
+    };
+    p.text(
+        RectF::new(label_x, bar.y, label_w, bar.h),
+        &summary,
+        TextStyle {
+            size: 12.0,
+            bold: true,
+            color: if info.last_error.is_some() { p.theme.warn } else { p.theme.text },
+            ..Default::default()
+        },
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::call::CallSource;
+
+    fn sample_call_info(notif_public_id: Option<&str>, hangup_action: Option<&str>, adb_tracked: bool, last_error: Option<&str>) -> CallInfo {
+        let now = Instant::now();
+        CallInfo {
+            seq: 1,
+            device_id: "dev1".into(),
+            device_name: "Pixel".into(),
+            caller_name: "Alice".into(),
+            number: "+15550101".into(),
+            notif_public_id: notif_public_id.map(String::from),
+            notif_internal_id: None,
+            retired_incoming_public_id: None,
+            pickup_action: None,
+            hangup_action: hangup_action.map(String::from),
+            source: CallSource::KdeNotification,
+            adb_tracked,
+            started_at: now,
+            connected_at: Some(now),
+            pickup_grace_until: None,
+            pending_action: None,
+            last_error: last_error.map(String::from),
+        }
+    }
+
+    #[test]
+    fn desired_size_class_priority_and_pause_override() {
+        let incoming = CallState::Incoming(sample_call_info(Some("p1"), Some("Decline"), false, None));
+        let active = CallState::Active(sample_call_info(Some("p1"), Some("End"), false, None));
+        let level = PopupKind::Level { icon: "🔊".into(), label: "50%".into(), frac: 0.5 };
+        let notice = PopupKind::Notice { icon: "🔔".into(), title: "Hi".into(), body: "".into() };
+
+        // Expanded beats everything
+        assert_eq!(
+            compute_desired_size_class(true, false, false, &incoming, true, Some(&notice), true, Idle::Clock),
+            SizeClass::Expanded
+        );
+        assert_eq!(
+            compute_desired_size_class(false, true, false, &active, true, None, false, Idle::Line),
+            SizeClass::Expanded
+        );
+        assert_eq!(
+            compute_desired_size_class(false, false, true, &incoming, false, None, false, Idle::Clock),
+            SizeClass::Expanded
+        );
+
+        // CallPopup and CallActive override paused & transient popups
+        assert_eq!(
+            compute_desired_size_class(false, false, false, &incoming, true, Some(&notice), false, Idle::Line),
+            SizeClass::CallPopup
+        );
+        assert_eq!(
+            compute_desired_size_class(false, false, false, &active, true, Some(&level), false, Idle::Line),
+            SizeClass::CallActive
+        );
+
+        // Idle falls back to paused / popup / strip / idle
+        assert_eq!(
+            compute_desired_size_class(false, false, false, &CallState::Idle, true, Some(&notice), true, Idle::Clock),
+            SizeClass::Slim
+        );
+        assert_eq!(
+            compute_desired_size_class(false, false, false, &CallState::Idle, false, Some(&level), true, Idle::Clock),
+            SizeClass::Level
+        );
+        assert_eq!(
+            compute_desired_size_class(false, false, false, &CallState::Idle, false, Some(&notice), false, Idle::Clock),
+            SizeClass::Popup
+        );
+        assert_eq!(
+            compute_desired_size_class(false, false, false, &CallState::Idle, false, None, true, Idle::Line),
+            SizeClass::Collapsed
+        );
+        assert_eq!(
+            compute_desired_size_class(false, false, false, &CallState::Idle, false, None, false, Idle::Line),
+            SizeClass::Slim
+        );
+    }
+
+    #[test]
+    fn call_dismiss_visibility_rules() {
+        let cfg = PhoneBridgeCfg::default();
+        // Normal KDE Connect notification call: no dismiss button needed
+        assert!(!should_show_call_dismiss(&sample_call_info(Some("p1"), Some("Decline"), false, None), &cfg));
+        // Error present: show dismiss
+        assert!(should_show_call_dismiss(&sample_call_info(Some("p1"), Some("Decline"), false, Some("failed")), &cfg));
+        // Telephony-only without notif, hangup_action, adb, or hangup_cmd: show dismiss
+        assert!(should_show_call_dismiss(&sample_call_info(None, None, false, None), &cfg));
+        // ADB tracked or custom hangup_cmd suppresses forced dismiss unless error occurs
+        assert!(!should_show_call_dismiss(&sample_call_info(None, None, true, None), &cfg));
+        let mut custom_cfg = cfg;
+        custom_cfg.hangup_cmd = Some("echo hangup".into());
+        assert!(!should_show_call_dismiss(&sample_call_info(None, None, false, None), &custom_cfg));
+    }
+
+    #[test]
+    fn popup_isolation_and_duration_format() {
+        assert!(should_accept_transient_popup(false, false, &CallState::Idle));
+        assert!(!should_accept_transient_popup(true, false, &CallState::Idle));
+        assert!(!should_accept_transient_popup(false, true, &CallState::Idle));
+
+        let incoming = CallState::Incoming(sample_call_info(Some("p1"), None, false, None));
+        let active = CallState::Active(sample_call_info(Some("p1"), None, false, None));
+        assert!(!should_accept_transient_popup(false, false, &incoming));
+        assert!(!should_accept_transient_popup(false, false, &active));
+
+        let t0 = Instant::now();
+        assert_eq!(format_call_duration(None, t0), "00:00");
+        assert_eq!(format_call_duration(Some(t0), t0 + Duration::from_secs(125)), "02:05");
+    }
+
+    fn center_of(r: RectF) -> (f32, f32) {
+        (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    }
+
+    #[test]
+    fn headless_notch_call_popup_pickup_active_hangup_flow_with_mock_bridge() {
+        let surf = cairo::ImageSurface::create(cairo::Format::ARgb32, 720, 320).unwrap();
+        let cr = cairo::Context::new(&surf).unwrap();
+        let cfg = Config::default();
+        let p = Painter::new(&cr, &cfg.theme);
+        let bridge = crate::phone_bridge::MockPhoneBridge::new()
+            .with_pick_up_result(Ok(()))
+            .with_hang_up_result(Ok(()));
+        let mut tracker = CallTracker::new();
+        let hov = |_: RectF| false;
+
+        // 1. Incoming call triggers SizeClass::CallPopup (even when island is paused) and draws Pick Up + Hang Up.
+        tracker.apply(CallSignal::Incoming {
+            device_id: "dev1".into(),
+            device_name: "Pixel 8".into(),
+            contact_name: "Alice".into(),
+            number: "+15550101".into(),
+            notif_public_id: Some("pub-1".into()),
+            notif_internal_id: Some("0|dialer|1".into()),
+            actions: vec!["Answer".into(), "Decline".into()],
+            source: CallSource::KdeNotification,
+        });
+        assert_eq!(
+            compute_desired_size_class(false, false, false, tracker.state(), true, None, false, Idle::Clock),
+            SizeClass::CallPopup
+        );
+
+        let (pw, ph) = island_size_dip(&cfg.island, SizeClass::CallPopup);
+        let popup_rect = RectF::new(0.0, 0.0, pw, ph);
+        let mut hits = Vec::new();
+        draw_call_popup(
+            &p,
+            popup_rect,
+            shoulder_dip(&cfg.island, SizeClass::CallPopup),
+            tracker.state().info().unwrap(),
+            &cfg.phone_bridge,
+            &mut hits,
+            &hov,
+        );
+
+        let pick_region = hits.iter().find(|h| h.action == Action::CallPickUp).expect("Pick Up hit region");
+        let hang_region = hits.iter().find(|h| h.action == Action::CallHangUp).expect("Hang Up hit region");
+        assert!(hits.iter().all(|h| h.action != Action::CallDismiss));
+
+        // 2. Click Pick Up hit-region -> invokes MockPhoneBridge::pick_up -> transitions to CallActive.
+        let (px, py) = center_of(pick_region.rect);
+        assert_eq!(hit_test(&hits, px, py).unwrap().action, Action::CallPickUp);
+        let (hx, hy) = center_of(hang_region.rect);
+        assert_eq!(hit_test(&hits, hx, hy).unwrap().action, Action::CallHangUp);
+
+        let info = tracker.state().info().unwrap().clone();
+        tracker.apply(CallSignal::ActionDispatched {
+            seq: info.seq,
+            action: CallControlAction::PickUp,
+        });
+        let pick_res = bridge.pick_up(&info);
+        let tr = tracker.apply(CallSignal::ActionResult {
+            seq: info.seq,
+            action: CallControlAction::PickUp,
+            device_id: info.device_id.clone(),
+            result: pick_res,
+        });
+        assert!(tr.entered_active());
+        assert_eq!(
+            compute_desired_size_class(false, false, false, tracker.state(), true, None, false, Idle::Clock),
+            SizeClass::CallActive
+        );
+
+        // 3. Active call pill keeps Hang Up clickable (no Pick Up).
+        let (aw, ah) = island_size_dip(&cfg.island, SizeClass::CallActive);
+        let active_rect = RectF::new(0.0, 0.0, aw, ah);
+        let mut active_hits = Vec::new();
+        draw_call_active_pill(
+            &p,
+            active_rect,
+            shoulder_dip(&cfg.island, SizeClass::CallActive),
+            tracker.state().info().unwrap(),
+            &cfg.phone_bridge,
+            &mut active_hits,
+            &hov,
+        );
+        assert!(active_hits.iter().all(|h| h.action != Action::CallPickUp));
+        let active_hang = active_hits.iter().find(|h| h.action == Action::CallHangUp).expect("Active Hang Up hit region");
+
+        // Expanded call banner also exposes Hang Up (and Pick Up only when Incoming).
+        let mut banner_hits = Vec::new();
+        draw_expanded_call_banner(
+            &p,
+            RectF::new(10.0, 10.0, 600.0, 34.0),
+            tracker.state(),
+            &cfg.phone_bridge,
+            &mut banner_hits,
+            &hov,
+        );
+        assert!(banner_hits.iter().any(|h| h.action == Action::CallHangUp));
+        assert!(banner_hits.iter().all(|h| h.action != Action::CallPickUp));
+
+        // 4. Click Hang Up on active call pill -> invokes MockPhoneBridge::hang_up -> returns to Slim/Idle.
+        let (ax, ay) = center_of(active_hang.rect);
+        assert_eq!(hit_test(&active_hits, ax, ay).unwrap().action, Action::CallHangUp);
+        let active_info = tracker.state().info().unwrap().clone();
+        let hang_res = bridge.hang_up(&active_info);
+        let tr = tracker.apply(CallSignal::ActionResult {
+            seq: active_info.seq,
+            action: CallControlAction::HangUp,
+            device_id: active_info.device_id.clone(),
+            result: hang_res,
+        });
+        assert!(tr.cleared());
+        assert!(tracker.state().is_idle());
+        assert_eq!(
+            compute_desired_size_class(false, false, false, tracker.state(), true, None, false, Idle::Clock),
+            SizeClass::Slim
+        );
+
+        let dispatched = bridge.dispatched();
+        assert_eq!(dispatched.len(), 2);
+        assert_eq!(dispatched[0].0, CallControlAction::PickUp);
+        assert_eq!(dispatched[1].0, CallControlAction::HangUp);
+    }
+
+    #[test]
+    fn headless_notch_failed_bridge_exposes_dismiss_and_clears_cleanly() {
+        let surf = cairo::ImageSurface::create(cairo::Format::ARgb32, 720, 320).unwrap();
+        let cr = cairo::Context::new(&surf).unwrap();
+        let cfg = Config::default();
+        let p = Painter::new(&cr, &cfg.theme);
+        let bridge = crate::phone_bridge::MockPhoneBridge::new()
+            .with_hang_up_result(Err(crate::phone_bridge::BridgeError::CommandFailed("dbus error".into())));
+        let mut tracker = CallTracker::new();
+        let hov = |_: RectF| false;
+
+        tracker.apply(CallSignal::Incoming {
+            device_id: "dev1".into(),
+            device_name: "Pixel 8".into(),
+            contact_name: "Bob".into(),
+            number: "+15550202".into(),
+            notif_public_id: Some("pub-2".into()),
+            notif_internal_id: None,
+            actions: vec!["Answer".into(), "Decline".into()],
+            source: CallSource::KdeNotification,
+        });
+
+        let info = tracker.state().info().unwrap().clone();
+        tracker.apply(CallSignal::ActionDispatched {
+            seq: info.seq,
+            action: CallControlAction::HangUp,
+        });
+        // While pending, drawing must not panic and still registers hit regions cleanly.
+        let (pw, ph) = island_size_dip(&cfg.island, SizeClass::CallPopup);
+        let popup_rect = RectF::new(0.0, 0.0, pw, ph);
+        let mut hits = Vec::new();
+        draw_call_popup(
+            &p,
+            popup_rect,
+            shoulder_dip(&cfg.island, SizeClass::CallPopup),
+            tracker.state().info().unwrap(),
+            &cfg.phone_bridge,
+            &mut hits,
+            &hov,
+        );
+        assert!(hits.iter().any(|h| h.action == Action::CallHangUp));
+
+        // Failed hangup exposes CallDismiss fallback; clicking it clears state back to Idle.
+        let res = bridge.hang_up(&info);
+        tracker.apply(CallSignal::ActionResult {
+            seq: info.seq,
+            action: CallControlAction::HangUp,
+            device_id: info.device_id,
+            result: res,
+        });
+        assert!(tracker.state().is_incoming());
+
+        hits.clear();
+        draw_call_popup(
+            &p,
+            popup_rect,
+            shoulder_dip(&cfg.island, SizeClass::CallPopup),
+            tracker.state().info().unwrap(),
+            &cfg.phone_bridge,
+            &mut hits,
+            &hov,
+        );
+        let dismiss_region = hits.iter().find(|h| h.action == Action::CallDismiss).expect("CallDismiss fallback region");
+        let (dx, dy) = center_of(dismiss_region.rect);
+        assert_eq!(hit_test(&hits, dx, dy).unwrap().action, Action::CallDismiss);
+
+        let tr = tracker.apply(CallSignal::LocalDismiss);
+        assert!(tr.cleared());
+        assert!(tracker.state().is_idle());
+        assert_eq!(
+            compute_desired_size_class(false, false, false, tracker.state(), false, None, false, Idle::Clock),
+            SizeClass::Collapsed
+        );
+    }
 }

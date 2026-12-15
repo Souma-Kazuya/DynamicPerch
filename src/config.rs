@@ -406,11 +406,40 @@ pub fn default_ai_links() -> Vec<AiLink> {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
+pub struct PhoneBridgeCfg {
+    pub enabled: bool,
+    pub prefer_adb: bool,
+    pub pickup_cmd: Option<String>,
+    pub hangup_cmd: Option<String>,
+    pub dialer_apps: Vec<String>,
+}
+
+impl Default for PhoneBridgeCfg {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            prefer_adb: false,
+            pickup_cmd: None,
+            hangup_cmd: None,
+            dialer_apps: vec![
+                "Phone".into(),
+                "Dialer".into(),
+                "Google Phone".into(),
+                "Contacts".into(),
+                "Call".into(),
+            ],
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Config {
     pub general: GeneralCfg,
     pub island: IslandCfg,
     pub theme: Theme,
     pub dock: DockCfg,
+    pub phone_bridge: PhoneBridgeCfg,
     pub panels: Vec<String>,
     pub ai: Vec<AiLink>,
     pub calendars: Vec<CalendarFeed>,
@@ -424,6 +453,7 @@ impl Default for Config {
             island: IslandCfg::default(),
             theme: Theme::default(),
             dock: DockCfg::default(),
+            phone_bridge: PhoneBridgeCfg::default(),
             panels: default_panels(),
             ai: default_ai_links(),
             calendars: Vec::new(),

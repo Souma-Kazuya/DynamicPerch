@@ -85,7 +85,7 @@ impl NotificationsPanel {
                                     reply_tx: None,
                                     focus_hint: Some(app_name),
                                 }));
-                            } else {
+                            } else if !is_kde_call_alert_notice(&app_name, &summary, &body) {
                                 tx.send(AppEvent::Popup(PopupKind::Notice {
                                     icon: "🔔".into(),
                                     title: format!("{} — {}", entry.app, entry.summary),
@@ -215,6 +215,29 @@ pub fn is_agent_confirmation_notif(app: &str, summary: &str, body: &str) -> bool
     is_agent && needs_action
 }
 
+pub fn is_kde_call_alert_notice(app: &str, summary: &str, body: &str) -> bool {
+    let app_l = app.to_lowercase();
+    if !app_l.contains("kde connect") && !app_l.contains("kdeconnect") {
+        return false;
+    }
+    let summary_l = summary.trim().to_lowercase();
+    let body_l = body.trim().to_lowercase();
+    let hay = format!("{summary_l} {body_l}");
+    if hay.contains("missed call") {
+        return false;
+    }
+    [
+        "incoming call",
+        "ongoing call",
+        "active call",
+        "call in progress",
+    ]
+    .iter()
+    .any(|k| hay.contains(k))
+        || matches!(summary_l.as_str(), "ringing" | "dialing" | "in call")
+        || matches!(body_l.as_str(), "ringing" | "dialing" | "in call")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -224,5 +247,19 @@ mod tests {
         assert!(is_agent_confirmation_notif("Cursor", "Approval required", "Run command?"));
         assert!(is_agent_confirmation_notif("Claude Code", "Waiting for permission", "Bash"));
         assert!(!is_agent_confirmation_notif("Spotify", "Now Playing", "Track"));
+    }
+
+    #[test]
+    fn suppresses_kde_incoming_and_ongoing_call_notices_but_preserves_missed_calls() {
+        assert!(is_kde_call_alert_notice("KDE Connect", "Incoming call from Alice", "+15550100"));
+        assert!(is_kde_call_alert_notice("KDE Connect", "Alice", "Incoming call"));
+        assert!(is_kde_call_alert_notice("KDE Connect", "Ongoing call", "Alice"));
+        assert!(is_kde_call_alert_notice("kdeconnectd", "Call in progress", "00:12"));
+        assert!(is_kde_call_alert_notice("KDE Connect", "Alice", "Ringing"));
+
+        assert!(!is_kde_call_alert_notice("KDE Connect", "Missed call from Alice", "12:30 PM"));
+        assert!(!is_kde_call_alert_notice("KDE Connect", "Alice", "Missed call"));
+        assert!(!is_kde_call_alert_notice("KDE Connect", "Alice", "Hey, are you free?"));
+        assert!(!is_kde_call_alert_notice("Signal", "Incoming call from Bob", ""));
     }
 }
