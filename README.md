@@ -5,7 +5,7 @@ A lightweight, Dynamic-Island-style top notch and optional glass dock for **Linu
 ## Features
 
 - **Native Wayland Overlay & Popups**: Uses `gtk4-layer-shell` (`Layer::Overlay`, `Edge::Top`) with VSync-synced critically-damped spring animations, click-through input regions, and transient popups for volume, Caps Lock, reminders, calendar alerts, and desktop notifications.
-- **Themes & Settings**: Includes **Crimson**, **Midnight**, **Forest**, **Amber**, and dynamic **Wallpaper** themes (auto-extracted from your desktop background), plus a full **Settings** window (toggle/reorder every tab, `.ics` calendars, appearance, dock, and updates).
+- **Themes & Architectures**: Defaults to **Liquid Glass** (translucent frosted glass with specular sheen), plus a **Cyberpunk 2077** gamer HUD architecture (45° chamfered corners, `#FCEE09` cyber yellow & `#00F0FF` neon cyan accents), **Crimson**, **Midnight**, **Forest**, **Amber**, and dynamic **Wallpaper** themes, plus a full **Settings** window.
 - **15 Built-in Tabs**:
   - **Music (`♫`)**: MPRIS2 playback controls, seek bar, album art (`playerctl`), inline volume (`wpctl`), and optional **LRCLIB** synced lyrics.
   - **Search (`⌕`)**: Apps (`.desktop`), user files, settings, last 10 opened items (`search.json`), web search, and `Ctrl+Enter` to open the containing folder.
@@ -21,7 +21,7 @@ A lightweight, Dynamic-Island-style top notch and optional glass dock for **Linu
   - **Clipboard (`❐`)**: Background Wayland clipboard history (`wl-paste` / `wl-copy`) with live search filter and pinning.
   - **Notifications (`🔔`)**: Captures `org.freedesktop.Notifications` via `dbus-monitor` with popup banners and dismiss/clear.
   - **Quick Controls (`⚙`)**: 2-page control center (Volume, Brightness, Wi-Fi + network list subpage, Bluetooth + device list subpage, Mic mute, Night Light, and Do Not Disturb).
-  - **KDE Connect (`⇄`)**: Live phone battery & alerts in the collapsed pill, Ring/Ping/Push Clip/Browse Files, Quick Share Text & SMS, Clear Notifications (`qdbus6`), and mini phone screen preview (`adb` / `scrcpy`).
+  - **KDE Connect & Phone Calls (`⇄`)**: Live phone battery & alerts in the collapsed pill, **incoming call Pick Up / Hang Up** notch popup + persistent active-call Hang Up pill, Ring/Ping/Push Clip/Browse Files, Quick Share Text & SMS, Clear Notifications (`qdbus6`), and mini phone screen preview (`adb` / `scrcpy`).
 - **Optional Glass Dock**: Enable in **Settings → Dock** for a pinned-app dock (Bottom/Top/Left/Right) with file drop and clock.
 - **AI Agent Confirmations in the Notch** (Claude Code, Cursor, Gemini CLI, Antigravity IDE, Codex, Grokbot):
   - **One-click Hook Installer**: Run `./target/release/dynamic-perch --install-hooks` (or click **Install AI Agent Hooks** in **Settings → General**) to route **Claude Code** (`PermissionRequest`), **Cursor** (`beforeShellExecution`), and **Gemini CLI** (`BeforeTool`) confirmations straight into the notch (**Allow / Deny**).

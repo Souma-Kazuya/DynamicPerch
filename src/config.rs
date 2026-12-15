@@ -72,9 +72,11 @@ pub enum Idle {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize, Serialize, Default)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum ThemePreset {
     #[default]
+    LiquidGlass,
+    Cyberpunk,
     Crimson,
     Midnight,
     Forest,
@@ -217,7 +219,31 @@ pub struct Theme {
 impl Theme {
     pub fn from_preset(preset: ThemePreset) -> Self {
         match preset {
-            ThemePreset::Crimson | ThemePreset::Custom => Self::default(),
+            ThemePreset::LiquidGlass | ThemePreset::Custom => Self::default(),
+            ThemePreset::Cyberpunk => Self {
+                preset,
+                bg: Rgba(0x0B, 0x0A, 0x10, 0xF2),
+                surface: Rgba(0x19, 0x15, 0x28, 0xDE),
+                surface_hover: Rgba(0x2B, 0x21, 0x42, 0xEE),
+                border: Rgba(0xFC, 0xEE, 0x09, 0x99),
+                text: Rgba(0xF3, 0xF6, 0xFA, 0xFF),
+                muted: Rgba(0x9E, 0xD2, 0xDB, 0xFF),
+                accent: Rgba(0xFC, 0xEE, 0x09, 0xFF),
+                ok: Rgba(0x00, 0xF0, 0xFF, 0xFF),
+                warn: Rgba(0xFF, 0x2A, 0x6D, 0xFF),
+            },
+            ThemePreset::Crimson => Self {
+                preset,
+                bg: Rgba(0x16, 0x0B, 0x0F, 0xEC),
+                surface: Rgba(0x2A, 0x14, 0x1B, 0xCC),
+                surface_hover: Rgba(0x3B, 0x1C, 0x26, 0xE6),
+                border: Rgba(0xFF, 0x6B, 0x8A, 0x2E),
+                text: Rgba(0xFA, 0xF5, 0xF7, 0xFF),
+                muted: Rgba(0xB8, 0x9C, 0xA5, 0xFF),
+                accent: Rgba(0xE1, 0x1D, 0x48, 0xFF),
+                ok: Rgba(0x4A, 0xDE, 0x80, 0xFF),
+                warn: Rgba(0xFB, 0xBF, 0x24, 0xFF),
+            },
             ThemePreset::Midnight => Self {
                 preset,
                 bg: Rgba(0x11, 0x13, 0x18, 0xEC),
@@ -266,14 +292,14 @@ impl Theme {
 impl Default for Theme {
     fn default() -> Self {
         Self {
-            preset: ThemePreset::Crimson,
-            bg: Rgba(0x16, 0x0B, 0x0F, 0xEC),
-            surface: Rgba(0x2A, 0x14, 0x1B, 0xCC),
-            surface_hover: Rgba(0x3B, 0x1C, 0x26, 0xE6),
-            border: Rgba(0xFF, 0x6B, 0x8A, 0x2E),
-            text: Rgba(0xFA, 0xF5, 0xF7, 0xFF),
-            muted: Rgba(0xB8, 0x9C, 0xA5, 0xFF),
-            accent: Rgba(0xE1, 0x1D, 0x48, 0xFF),
+            preset: ThemePreset::LiquidGlass,
+            bg: Rgba(0x13, 0x17, 0x22, 0x9E),
+            surface: Rgba(0xFF, 0xFF, 0xFF, 0x1A),
+            surface_hover: Rgba(0xFF, 0xFF, 0xFF, 0x2C),
+            border: Rgba(0xFF, 0xFF, 0xFF, 0x48),
+            text: Rgba(0xF8, 0xFA, 0xFC, 0xFF),
+            muted: Rgba(0xC2, 0xCC, 0xDA, 0xFF),
+            accent: Rgba(0x7C, 0xC6, 0xFF, 0xFF),
             ok: Rgba(0x4A, 0xDE, 0x80, 0xFF),
             warn: Rgba(0xFB, 0xBF, 0x24, 0xFF),
         }
@@ -496,5 +522,23 @@ pub fn load_config() -> (Config, Option<String>) {
             Err(e) => (Config::default(), Some(format!("config.toml parse error: {e}"))),
         },
         Err(e) => (Config::default(), Some(format!("failed to read config.toml: {e}"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_theme_is_liquid_glass_and_cyberpunk_preset_loads() {
+        let def = Theme::default();
+        assert_eq!(def.preset, ThemePreset::LiquidGlass);
+        assert!(def.bg.3 < 0xD0); // Translucent glass alpha
+
+        let cp = Theme::from_preset(ThemePreset::Cyberpunk);
+        assert_eq!(cp.preset, ThemePreset::Cyberpunk);
+        assert_eq!(cp.accent, Rgba(0xFC, 0xEE, 0x09, 0xFF));
+        assert_eq!(cp.ok, Rgba(0x00, 0xF0, 0xFF, 0xFF));
+        assert_eq!(cp.warn, Rgba(0xFF, 0x2A, 0x6D, 0xFF));
     }
 }

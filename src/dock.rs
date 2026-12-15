@@ -10,7 +10,7 @@ use gtk4::prelude::*;
 use gtk4::{gdk, gio, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
-use crate::config::{Config, DockEdge};
+use crate::config::{Config, DockEdge, ThemePreset};
 use crate::events::{AppEvent, EventSender};
 
 #[derive(Clone)]
@@ -23,6 +23,7 @@ struct DockPin {
 pub struct DockHandle {
     win: gtk4::ApplicationWindow,
     container: gtk4::Box,
+    css: gtk4::CssProvider,
     cfg: Rc<RefCell<Config>>,
     tx: EventSender,
 }
@@ -48,12 +49,6 @@ impl DockHandle {
         win.set_child(Some(&container));
 
         let css = gtk4::CssProvider::new();
-        css.load_from_string(
-            ".dp-dock-bar { background: rgba(22, 11, 15, 0.88); border: 1px solid rgba(255, 107, 138, 0.22); \
-             border-radius: 18px; padding: 6px 12px; } \
-             .dp-dock-btn { background: transparent; border: none; border-radius: 12px; padding: 6px; color: #faf5f7; } \
-             .dp-dock-btn:hover { background: rgba(225, 29, 72, 0.25); }",
-        );
         if let Some(display) = gdk::Display::default() {
             gtk4::style_context_add_provider_for_display(&display, &css, gtk4::STYLE_PROVIDER_PRIORITY_USER);
         }
@@ -61,6 +56,7 @@ impl DockHandle {
         let h = Self {
             win,
             container,
+            css,
             cfg: Rc::new(RefCell::new(cfg)),
             tx,
         };
@@ -75,6 +71,30 @@ impl DockHandle {
 
     fn apply_config(&self) {
         let cfg = self.cfg.borrow().clone();
+        let t = &cfg.theme;
+        let (r, g, b, a) = t.bg.rgba_f64();
+        let (br, bg_c, bb, ba) = t.border.rgba_f64();
+        let (ar, ag, ab, _) = t.accent.rgba_f64();
+        let (tr, tg, tb, _) = t.text.rgba_f64();
+        let radius = if t.preset == ThemePreset::Cyberpunk { 4 } else { 18 };
+        let bg_css = if t.preset == ThemePreset::LiquidGlass {
+            format!(
+                "linear-gradient(180deg, rgba(255,255,255,0.20) 0%, rgba({},{},{},{:.2}) 45%, rgba({},{},{},{:.2}) 100%)",
+                (r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8, a,
+                (r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8, a,
+            )
+        } else {
+            format!("rgba({},{},{},{:.2})", (r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8, a)
+        };
+        self.css.load_from_string(&format!(
+            ".dp-dock-bar {{ background: {bg_css}; border: 1px solid rgba({},{},{},{:.2}); border-radius: {radius}px; padding: 6px 12px; }} \
+             .dp-dock-btn {{ background: transparent; border: none; border-radius: {}px; padding: 6px; color: rgb({},{},{}); }} \
+             .dp-dock-btn:hover {{ background: rgba({},{},{},0.25); }}",
+            (br * 255.0) as u8, (bg_c * 255.0) as u8, (bb * 255.0) as u8, ba,
+            if t.preset == ThemePreset::Cyberpunk { 2 } else { 12 },
+            (tr * 255.0) as u8, (tg * 255.0) as u8, (tb * 255.0) as u8,
+            (ar * 255.0) as u8, (ag * 255.0) as u8, (ab * 255.0) as u8,
+        ));
         if !cfg.dock.enabled {
             self.win.set_visible(false);
             return;

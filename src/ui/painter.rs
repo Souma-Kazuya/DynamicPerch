@@ -5,7 +5,7 @@ use gtk4::pango;
 use gtk4::prelude::GdkCairoContextExt;
 use pangocairo;
 
-use crate::config::{Rgba, Shape, Theme};
+use crate::config::{Rgba, Shape, Theme, ThemePreset};
 use crate::layout::RectF;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -59,6 +59,20 @@ impl<'a> Painter<'a> {
         let y = r.y as f64;
         let w = r.w as f64;
         let h = r.h as f64;
+
+        if self.theme.preset == ThemePreset::Cyberpunk {
+            let cut = (radius as f64 * 0.75).clamp(2.0, 10.0).min(w / 2.5).min(h / 2.5);
+            self.cr.new_sub_path();
+            self.cr.move_to(x + cut, y);
+            self.cr.line_to(x + w, y);
+            self.cr.line_to(x + w, y + h - cut);
+            self.cr.line_to(x + w - cut, y + h);
+            self.cr.line_to(x, y + h);
+            self.cr.line_to(x, y + cut);
+            self.cr.close_path();
+            return;
+        }
+
         let rad = (radius as f64).min(w / 2.0).min(h / 2.0).max(0.0);
         let deg = std::f64::consts::PI / 180.0;
 
@@ -70,18 +84,86 @@ impl<'a> Painter<'a> {
         self.cr.close_path();
     }
 
+    fn paint_liquid_glass_sheen(&self, r: RectF) {
+        let grad = cairo::LinearGradient::new(
+            r.x as f64,
+            r.y as f64,
+            r.x as f64,
+            (r.y + r.h) as f64,
+        );
+        grad.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.22);
+        grad.add_color_stop_rgba(0.35, 1.0, 1.0, 1.0, 0.05);
+        grad.add_color_stop_rgba(0.75, 0.49, 0.78, 1.0, 0.03);
+        grad.add_color_stop_rgba(1.0, 0.49, 0.78, 1.0, 0.11);
+        let _ = self.cr.set_source(&grad);
+        let _ = self.cr.fill_preserve();
+    }
+
     /// Draws the island silhouette: either a floating pill/card or a hanging notch
-    /// flush with the top edge with concave curved shoulders (`shoulder` DIPs each side).
+    /// flush with the top edge (curved shoulders for Glass/Standard, chamfered HUD for Cyberpunk).
     pub fn draw_island_shell(&self, r: RectF, radius: f32, shape: Shape, shoulder: f32) {
+        if self.theme.preset == ThemePreset::Cyberpunk {
+            let x0 = r.x as f64;
+            let y0 = r.y as f64;
+            let w = r.w as f64;
+            let h = r.h as f64;
+            let s = match shape {
+                Shape::Hanging if shoulder > 0.5 => shoulder as f64,
+                _ => 0.0,
+            };
+            let cut = (radius as f64 * 0.7).clamp(6.0, 14.0).min((w - 2.0 * s) / 3.0).min(h / 2.0);
+            self.cr.new_path();
+            if s > 0.5 {
+                self.cr.move_to(x0, y0);
+                self.cr.line_to(x0 + s, y0 + s * 0.7);
+                self.cr.line_to(x0 + s, y0 + h - cut);
+                self.cr.line_to(x0 + s + cut, y0 + h);
+                self.cr.line_to(x0 + w - s - cut, y0 + h);
+                self.cr.line_to(x0 + w - s, y0 + h - cut);
+                self.cr.line_to(x0 + w - s, y0 + s * 0.7);
+                self.cr.line_to(x0 + w, y0);
+                self.cr.close_path();
+            } else {
+                self.round_rect_path(r, radius);
+            }
+            self.set_color(self.theme.bg);
+            let _ = self.cr.fill_preserve();
+            self.set_color(self.theme.border);
+            self.cr.set_line_width(1.5);
+            let _ = self.cr.stroke();
+
+            // Cyber neon-cyan bottom HUD accent bar
+            if h >= 20.0 {
+                let bx = x0 + s + cut + 12.0;
+                let bw = (w - 2.0 * (s + cut + 12.0)).max(24.0);
+                self.cr.new_path();
+                self.cr.move_to(bx, y0 + h - 1.0);
+                self.cr.line_to(bx + bw, y0 + h - 1.0);
+                self.set_color(self.theme.ok);
+                self.cr.set_line_width(2.0);
+                let _ = self.cr.stroke();
+            }
+            return;
+        }
+
         match shape {
             Shape::Floating => {
-                self.fill_round(r, radius, self.theme.bg);
-                self.stroke_round(r, radius, self.theme.border, 1.0);
+                self.round_rect_path(r, radius);
+                self.set_color(self.theme.bg);
+                let _ = self.cr.fill_preserve();
+                if self.theme.preset == ThemePreset::LiquidGlass {
+                    self.paint_liquid_glass_sheen(r);
+                }
+                self.set_color(self.theme.border);
+                self.cr.set_line_width(if self.theme.preset == ThemePreset::LiquidGlass { 1.25 } else { 1.0 });
+                let _ = self.cr.stroke();
             }
             Shape::Hanging => {
                 let s = shoulder as f64;
                 if s <= 0.5 {
-                    self.fill_round(r, radius, self.theme.bg);
+                    self.round_rect_path(r, radius);
+                    self.set_color(self.theme.bg);
+                    let _ = self.cr.fill();
                     return;
                 }
                 let x0 = r.x as f64;
@@ -91,8 +173,6 @@ impl<'a> Painter<'a> {
                 let rad = (radius as f64).min((w - 2.0 * s) / 2.0).min(h).max(0.0);
                 let deg = std::f64::consts::PI / 180.0;
 
-                // Top-left outer shoulder -> down left side -> bottom-left corner ->
-                // bottom-right corner -> up right side -> top-right outer shoulder
                 self.cr.new_path();
                 self.cr.move_to(x0, y0);
                 self.cr.curve_to(x0 + s * 0.55, y0, x0 + s, y0 + s * 0.45, x0 + s, y0 + s);
@@ -106,8 +186,11 @@ impl<'a> Painter<'a> {
 
                 self.set_color(self.theme.bg);
                 let _ = self.cr.fill_preserve();
+                if self.theme.preset == ThemePreset::LiquidGlass {
+                    self.paint_liquid_glass_sheen(r);
+                }
                 self.set_color(self.theme.border);
-                self.cr.set_line_width(1.0);
+                self.cr.set_line_width(if self.theme.preset == ThemePreset::LiquidGlass { 1.25 } else { 1.0 });
                 let _ = self.cr.stroke();
             }
         }
@@ -228,7 +311,11 @@ impl<'a> Painter<'a> {
         let fg = if active { self.theme.accent } else { self.theme.text };
         self.fill_round(r, 8.0, bg);
         if active {
-            self.stroke_round(r, 8.0, self.theme.accent.with_alpha(0x90), 1.0);
+            self.stroke_round(r, 8.0, self.theme.accent.with_alpha(0xB0), 1.0);
+        } else if self.theme.preset == ThemePreset::LiquidGlass {
+            self.stroke_round(r, 8.0, self.theme.border.with_alpha(0x30), 0.8);
+        } else if self.theme.preset == ThemePreset::Cyberpunk {
+            self.stroke_round(r, 8.0, self.theme.border.with_alpha(0x45), 0.9);
         }
         let pad_x = if r.w < 52.0 { 2.0 } else { 6.0 };
         self.text(

@@ -133,9 +133,18 @@ pub fn open_settings_window(app: &gtk4::Application, initial: Config, tx: EventS
     let app_box = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
     app_box.set_margin_all(16);
 
-    let preset_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    preset_row.append(&gtk4::Label::new(Some("Theme:")));
+    let preset_label = gtk4::Label::new(Some("Theme & Architecture:"));
+    preset_label.set_xalign(0.0);
+    app_box.append(&preset_label);
+
+    let preset_flow = gtk4::FlowBox::new();
+    preset_flow.set_selection_mode(gtk4::SelectionMode::None);
+    preset_flow.set_max_children_per_line(4);
+    preset_flow.set_column_spacing(8);
+    preset_flow.set_row_spacing(8);
     let presets = [
+        ("Liquid Glass", ThemePreset::LiquidGlass),
+        ("Cyberpunk 2077", ThemePreset::Cyberpunk),
         ("Crimson", ThemePreset::Crimson),
         ("Midnight", ThemePreset::Midnight),
         ("Forest", ThemePreset::Forest),
@@ -150,9 +159,9 @@ pub fn open_settings_window(app: &gtk4::Application, initial: Config, tx: EventS
             cfg_p.borrow_mut().theme = Theme::from_preset(preset);
             ap_p();
         });
-        preset_row.append(&b);
+        preset_flow.insert(&b, -1);
     }
-    app_box.append(&preset_row);
+    app_box.append(&preset_flow);
 
     let shape_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     shape_row.append(&gtk4::Label::new(Some("Shape:")));

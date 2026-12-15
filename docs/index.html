@@ -6,17 +6,17 @@
   <title>Dynamic Perch — Dynamic Island Notch &amp; Glass Dock for Linux</title>
   <style>
     :root {
-      --bg: #0f070a;
-      --card: #1b0d12;
-      --border: rgba(255, 107, 138, 0.2);
-      --text: #faf5f7;
-      --muted: #b89ca5;
-      --accent: #e11d48;
+      --bg: #0b0f17;
+      --card: rgba(255, 255, 255, 0.06);
+      --border: rgba(255, 255, 255, 0.22);
+      --text: #f8fafc;
+      --muted: #c2ccda;
+      --accent: #7cc6ff;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
       font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      background: radial-gradient(circle at 50% 0%, #2a0f19 0%, var(--bg) 60%);
+      background: radial-gradient(circle at 50% 0%, #1b283f 0%, var(--bg) 60%);
       color: var(--text);
       line-height: 1.6;
       min-height: 100vh;
@@ -25,7 +25,8 @@
       width: 240px;
       height: 36px;
       margin: 0 auto 40px;
-      background: #160b0f;
+      background: linear-gradient(180deg, rgba(255,255,255,0.20) 0%, rgba(19, 23, 34, 0.72) 100%);
+      backdrop-filter: blur(16px);
       border: 1px solid var(--border);
       border-top: none;
       border-radius: 0 0 18px 18px;
@@ -35,7 +36,7 @@
       padding: 0 18px;
       font-size: 13px;
       font-weight: 600;
-      box-shadow: 0 12px 40px rgba(225, 29, 72, 0.25);
+      box-shadow: 0 12px 40px rgba(124, 198, 255, 0.22);
     }
     .notch-bar span.time { font-variant-numeric: tabular-nums; }
     .notch-bar span.dot { color: var(--accent); }
@@ -110,11 +111,11 @@
     <section id="features">
       <div class="grid">
         <div class="card"><h3><em>♫</em> Music &amp; Lyrics</h3><p>MPRIS2 controls, album art, inline volume bar, and optional LRCLIB synced lyrics.</p></div>
-        <div class="card"><h3><em>⇄</em> KDE Connect</h3><p>Live phone battery &amp; alerts, Ring/Ping, Share Text &amp; SMS, Clear Notifications, and phone preview.</p></div>
+        <div class="card"><h3><em>⇄</em> KDE Connect &amp; Calls</h3><p>Pick up or hang up incoming calls from the notch, live battery &amp; alerts, Share Text/SMS, and phone preview.</p></div>
         <div class="card"><h3><em>⌕</em> Universal Search</h3><p>Apps, user files, settings, last 10 opened items, and <code>Ctrl+Enter</code> to open folders.</p></div>
         <div class="card"><h3><em>◫</em> Calendar &amp; Reminders</h3><p>Month grid with dots, natural-language reminders, and <code>.ics</code> feed alerts.</p></div>
         <div class="card"><h3><em>▤</em> Shelf &amp; File Converter</h3><p>Drop files to Keep on Shelf (Copy/Move), Convert formats (<code>ffmpeg</code> / <code>magick</code> / PDF), or Share to Phone.</p></div>
-        <div class="card"><h3><em>▣</em> Wallpapers &amp; Themes</h3><p>Calm, Nature, Space, and Bing Daily wallpapers plus dynamic Wallpaper-accent theming.</p></div>
+        <div class="card"><h3><em>▣</em> Liquid Glass &amp; Cyberpunk</h3><p>Translucent Liquid Glass by default, Cyberpunk 2077 chamfered HUD mode for gamers, plus dynamic Wallpaper theming.</p></div>
         <div class="card"><h3><em>🔔</em> Notifications &amp; Popups</h3><p>Live D-Bus notification center plus transient island popups for volume, Caps Lock, and alerts.</p></div>
         <div class="card"><h3><em>◴</em> Screen Time &amp; TaskMgr</h3><p>Today &amp; 7-day app usage tracking alongside a live <code>/proc</code> CPU/RAM task manager.</p></div>
         <div class="card"><h3><em>⚙</em> Quick Controls &amp; Dock</h3><p>2-page controls with Wi-Fi/Bluetooth subpages, Night Light, DND, Settings window, and optional Glass Dock.</p></div>
