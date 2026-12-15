@@ -1,5 +1,6 @@
 pub mod ai;
 pub mod calendar;
+pub mod calls;
 pub mod clipboard;
 pub mod controls;
 pub mod kdeconnect;
@@ -11,7 +12,6 @@ pub mod search;
 pub mod shelf;
 pub mod taskmgr;
 pub mod tools;
-pub mod wallpapers;
 pub mod widgets;
 
 use gtk4::gdk;
@@ -31,7 +31,7 @@ pub enum PanelId {
     Notes,
     Shelf,
     Widgets,
-    Wallpapers,
+    Calls,
     Tools,
     TaskMgr,
     ScreenTime,
@@ -50,7 +50,7 @@ impl PanelId {
         PanelId::Notes,
         PanelId::Shelf,
         PanelId::Widgets,
-        PanelId::Wallpapers,
+        PanelId::Calls,
         PanelId::Tools,
         PanelId::TaskMgr,
         PanelId::ScreenTime,
@@ -69,7 +69,7 @@ impl PanelId {
             PanelId::Notes => "notes",
             PanelId::Shelf => "shelf",
             PanelId::Widgets => "widgets",
-            PanelId::Wallpapers => "wallpapers",
+            PanelId::Calls => "calls",
             PanelId::Tools => "tools",
             PanelId::TaskMgr => "taskmgr",
             PanelId::ScreenTime => "screentime",
@@ -89,7 +89,7 @@ impl PanelId {
             "notes" => Some(PanelId::Notes),
             "shelf" => Some(PanelId::Shelf),
             "widgets" => Some(PanelId::Widgets),
-            "wallpapers" => Some(PanelId::Wallpapers),
+            "calls" => Some(PanelId::Calls),
             "tools" => Some(PanelId::Tools),
             "taskmgr" => Some(PanelId::TaskMgr),
             "screentime" => Some(PanelId::ScreenTime),
@@ -110,7 +110,7 @@ impl PanelId {
             PanelId::Notes => "Notes",
             PanelId::Shelf => "File Shelf",
             PanelId::Widgets => "Widgets",
-            PanelId::Wallpapers => "Wallpapers",
+            PanelId::Calls => "Recent Calls",
             PanelId::Tools => "Tools",
             PanelId::TaskMgr => "Task Manager",
             PanelId::ScreenTime => "Screen Time",
@@ -130,7 +130,7 @@ impl PanelId {
             PanelId::Notes => "✎",
             PanelId::Shelf => "▤",
             PanelId::Widgets => "◷",
-            PanelId::Wallpapers => "▣",
+            PanelId::Calls => "☎",
             PanelId::Tools => "✂",
             PanelId::TaskMgr => "◈",
             PanelId::ScreenTime => "◴",
@@ -205,7 +205,7 @@ pub fn make_panel(id: PanelId, cfg: &Config, tx: &EventSender) -> Box<dyn Panel>
         PanelId::Notes => Box::new(notes::NotesPanel::new()),
         PanelId::Shelf => Box::new(shelf::ShelfPanel::new()),
         PanelId::Widgets => Box::new(widgets::WidgetsPanel::new(&cfg.weather_place)),
-        PanelId::Wallpapers => Box::new(wallpapers::WallpapersPanel::new()),
+        PanelId::Calls => Box::new(calls::CallsPanel::new()),
         PanelId::Tools => Box::new(tools::ToolsPanel::new()),
         PanelId::TaskMgr => Box::new(taskmgr::TaskMgrPanel::new()),
         PanelId::ScreenTime => Box::new(screentime::ScreenTimePanel::new()),

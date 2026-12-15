@@ -16,7 +16,7 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 use crate::agent_ipc::{AgentReplyWire, PendingAgentRequest, is_approved_choice, to_notice};
 use crate::call::{CallControlAction, CallInfo, CallSignal, CallState, CallTracker, CallTransition};
-use crate::config::{Config, Idle, PhoneBridgeCfg, Rgba, Theme, ThemePreset, load_config, save_config};
+use crate::config::{Config, Idle, PhoneBridgeCfg, Rgba, load_config, save_config};
 use crate::dock::DockHandle;
 use crate::events::{AppEvent, EventSender, PopupKind};
 use crate::layout::{RectF, SizeClass, corner_radius, island_size_dip, shoulder_dip};
@@ -1209,13 +1209,6 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                             .spawn();
                         let _ = std::process::Command::new(relaunch_path).spawn();
                         s.app.quit();
-                    }
-                    AppEvent::WallpaperApplied(_) => {
-                        if s.cfg.theme.preset == ThemePreset::Wallpaper {
-                            s.cfg.theme = Theme::from_preset(ThemePreset::Wallpaper);
-                            save_config(&s.cfg);
-                            dirty = true;
-                        }
                     }
                     AppEvent::ConfigUpdated(new_cfg) => {
                         s.cfg = *new_cfg.clone();

@@ -76,13 +76,6 @@ pub struct NotifEntry {
 }
 
 #[derive(Debug, Clone)]
-pub struct WallEntry {
-    pub title: String,
-    pub full_url: String,
-    pub thumb_bytes: Vec<u8>,
-}
-
-#[derive(Debug, Clone)]
 pub struct CalEvent {
     pub date_ymd: String,
     pub time_hm: String,
@@ -110,8 +103,7 @@ pub enum AppEvent {
     Controls(ControlsState),
     ClipboardText(String),
     NotificationNew(NotifEntry),
-    WallpapersLoaded { section: String, items: Vec<WallEntry> },
-    WallpaperApplied(String),
+    RecentCallsSynced(Vec<crate::panels::calls::RecentCall>),
     CalendarEvents(Vec<CalEvent>),
     ToolResult(String),
     Popup(PopupKind),

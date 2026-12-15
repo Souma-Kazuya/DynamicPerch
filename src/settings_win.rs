@@ -149,7 +149,6 @@ pub fn open_settings_window(app: &gtk4::Application, initial: Config, tx: EventS
         ("Midnight", ThemePreset::Midnight),
         ("Forest", ThemePreset::Forest),
         ("Amber", ThemePreset::Amber),
-        ("Wallpaper (Auto)", ThemePreset::Wallpaper),
     ];
     for (name, preset) in presets {
         let b = gtk4::Button::with_label(name);

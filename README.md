@@ -5,7 +5,7 @@ A lightweight, Dynamic-Island-style top notch and optional glass dock for **Linu
 ## Features
 
 - **Native Wayland Overlay & Popups**: Uses `gtk4-layer-shell` (`Layer::Overlay`, `Edge::Top`) with VSync-synced critically-damped spring animations, click-through input regions, and transient popups for volume, Caps Lock, reminders, calendar alerts, and desktop notifications.
-- **Themes & Architectures**: Defaults to **Liquid Glass** (translucent frosted glass with specular sheen), plus a **Cyberpunk 2077** gamer HUD architecture (45° chamfered corners, `#FCEE09` cyber yellow & `#00F0FF` neon cyan accents), **Crimson**, **Midnight**, **Forest**, **Amber**, and dynamic **Wallpaper** themes, plus a full **Settings** window.
+- **Themes & Architectures**: Defaults to **Liquid Glass** (translucent frosted glass with specular sheen), plus a **Cyberpunk 2077** gamer HUD architecture (45° chamfered corners, `#FCEE09` cyber yellow & `#00F0FF` neon cyan accents), **Crimson**, **Midnight**, **Forest**, and **Amber**, plus a full **Settings** window.
 - **15 Built-in Tabs**:
   - **Music (`♫`)**: MPRIS2 playback controls, seek bar, album art (`playerctl`), inline volume (`wpctl`), and optional **LRCLIB** synced lyrics.
   - **Search (`⌕`)**: Apps (`.desktop`), user files, settings, last 10 opened items (`search.json`), web search, and `Ctrl+Enter` to open the containing folder.
@@ -14,7 +14,7 @@ A lightweight, Dynamic-Island-style top notch and optional glass dock for **Linu
   - **Notes (`✎`)**: Auto-saved scratchpad (`~/.local/share/dynamic-perch/notes.txt`).
   - **File Shelf (`▤`)**: Drop files onto the notch (**Keep on Shelf**, **Convert**, or **Send to Phone**), with Copy/Move switch.
   - **Widgets (`◷`)**: Open-Meteo weather with offline timezone auto-detection (`/etc/localtime` / `timedatectl`) + city override, `/proc/mounts` disk usage, and countdown timer.
-  - **Wallpapers (`▣`)**: Calm, Nature, Space, and Bing Daily wallpapers applied via `plasma-apply-wallpaperimage` / `gsettings` / `swww`.
+  - **Recent Calls & Quick Dial (`☎`)**: Logs incoming, outgoing, and missed calls (`calls.json`), syncs Android call logs via ADB, and quick-dials any number or recent caller via **KDE Connect** (`--share "tel:..."`) or ADB.
   - **Tools (`✂`)**: Region & fullscreen screenshots (`screenshots/`) and local multi-format file converter (`magick`, `ffmpeg`, `pdftotext`, `pdftoppm`, `libreoffice`).
   - **Task Manager (`◈`)**: Live `/proc` CPU/RAM monitor and process list with `SIGTERM` end-task.
   - **Screen Time (`◴`)**: Tracks foreground app usage today and over the last 7 days (`screentime.json`).

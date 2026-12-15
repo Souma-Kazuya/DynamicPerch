@@ -45,10 +45,12 @@ pub enum Action {
     WidgetTimerToggle,
     WidgetTimerReset,
     WidgetTimerPreset(u64),
-    // Wallpapers
-    WallSection(usize),
-    WallApply(usize),
-    WallToggleDaily,
+    // Recent Calls & Quick Dial
+    CallsDial(usize),
+    CallsDialInput,
+    CallsSync,
+    CallsRemove(usize),
+    CallsClear,
     // Tools
     ToolScreenshotRegion,
     ToolScreenshotFull,
