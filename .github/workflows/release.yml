@@ -1,16 +1,21 @@
-name: Release AppImage
+name: Multi-Platform Build & Release
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "v*"
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  build-appimage:
+  build-linux:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -33,29 +38,94 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Run tests
-        run: cargo test
+      - name: Run Rust workspace tests
+        run: cargo test --workspace
 
       - name: Build AppImage
         run: |
           chmod +x scripts/build-appimage.sh
           ./scripts/build-appimage.sh
 
-      - name: Upload Build Artifact
+      - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: DynamicPerch-x86_64
+          name: dist-linux
           path: |
             dist/DynamicPerch-x86_64.AppImage
             dist/dynamic-perch-linux-x86_64
-            dist/SHA256SUMS.txt
 
-      - name: Upload Release Asset
-        if: startsWith(github.ref, 'refs/tags/v')
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Test Windows crate & shared core
+        run: cargo test -p dynamic-perch-core -p dynamic-perch-win
+
+      - name: Build Windows binary
+        run: |
+          cargo build --release -p dynamic-perch-win
+          mkdir dist
+          Copy-Item target/release/dynamic-perch-win.exe dist/DynamicPerch-windows-x86_64.exe
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows
+          path: dist/DynamicPerch-windows-x86_64.exe
+
+  build-android:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Test & build Android APK
+        run: |
+          gradle -p android testDebugUnitTest assembleRelease
+          mkdir -p dist
+          cp android/app/build/outputs/apk/release/app-release.apk dist/DynamicPerch-android.apk
+
+      - name: Upload Android artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-android
+          path: dist/DynamicPerch-android.apk
+
+  publish-release:
+    needs: [build-linux, build-windows, build-android]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate unified SHA256SUMS.txt
+        run: |
+          cd release-assets
+          sha256sum DynamicPerch-x86_64.AppImage dynamic-perch-linux-x86_64 DynamicPerch-windows-x86_64.exe DynamicPerch-android.apk > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload GitHub Release assets
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           files: |
-            dist/DynamicPerch-x86_64.AppImage
-            dist/dynamic-perch-linux-x86_64
-            dist/SHA256SUMS.txt
+            release-assets/DynamicPerch-x86_64.AppImage
+            release-assets/dynamic-perch-linux-x86_64
+            release-assets/DynamicPerch-windows-x86_64.exe
+            release-assets/DynamicPerch-android.apk
+            release-assets/SHA256SUMS.txt

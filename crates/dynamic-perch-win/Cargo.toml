@@ -1,0 +1,13 @@
+[package]
+name = "dynamic-perch-win"
+version = "0.4.0"
+edition = "2024"
+description = "Dynamic Perch for Windows 10/11 — Native Win32/GDI+ Layered Dynamic Island"
+license = "MIT"
+
+[dependencies]
+dynamic-perch-core = { path = "../dynamic-perch-core" }
+chrono = { version = "0.4", features = ["clock", "std"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2", features = ["json"] }

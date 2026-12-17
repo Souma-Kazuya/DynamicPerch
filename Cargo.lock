@@ -134,6 +134,7 @@ name = "dynamic-perch"
 version = "0.4.0"
 dependencies = [
  "chrono",
+ "dynamic-perch-core",
  "gdk-pixbuf",
  "gtk4",
  "gtk4-layer-shell",
@@ -142,6 +143,26 @@ dependencies = [
  "serde",
  "serde_json",
  "toml 0.8.23",
+ "ureq",
+]
+
+[[package]]
+name = "dynamic-perch-core"
+version = "0.4.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "toml 0.8.23",
+]
+
+[[package]]
+name = "dynamic-perch-win"
+version = "0.4.0"
+dependencies = [
+ "chrono",
+ "dynamic-perch-core",
+ "serde",
+ "serde_json",
  "ureq",
 ]
 

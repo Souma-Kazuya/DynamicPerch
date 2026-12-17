@@ -110,10 +110,14 @@ impl CallsPanel {
 
     fn sync_phone_log(&mut self, tx: &EventSender) {
         self.status = "Syncing recent calls from phone...".into();
+        let hub = crate::phone_bridge::global_companion_hub();
+        let _ = hub.send_to("", &dynamic_perch_core::bridge_proto::BridgeEnvelope::RequestRecentCalls);
         let tx = tx.clone();
         std::thread::spawn(move || {
             let list = query_adb_call_log();
-            tx.send(AppEvent::RecentCallsSynced(list));
+            if !list.is_empty() {
+                tx.send(AppEvent::RecentCallsSynced(list));
+            }
         });
     }
 }
@@ -136,6 +140,23 @@ fn first_reachable_kde_device() -> Option<String> {
 }
 
 fn dispatch_dial(number: &str, device_id: &str) -> String {
+    // 0. Prefer Dynamic Perch Android Companion Bridge when connected
+    let hub = crate::phone_bridge::global_companion_hub();
+    if hub.has_device(device_id) {
+        if hub
+            .send_to(
+                device_id,
+                &dynamic_perch_core::bridge_proto::BridgeEnvelope::CallCommand {
+                    command_id: format!("dial-{}", Local::now().timestamp()),
+                    action: "dial".into(),
+                    number: number.to_string(),
+                },
+            )
+            .is_ok()
+        {
+            return format!("Dialing {number} via Companion App");
+        }
+    }
     let tel_uri = format!("tel:{number}");
     // 1. Prefer ADB direct CALL intent when USB/Wi-Fi ADB is connected
     if let Ok(out) = Command::new("adb")

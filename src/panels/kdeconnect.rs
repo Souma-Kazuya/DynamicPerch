@@ -168,14 +168,23 @@ impl KdeConnectPanel {
 }
 
 fn query_devices() -> Vec<KdeDevice> {
+    let mut devs = Vec::new();
+    for c in crate::phone_bridge::global_companion_hub().connected_devices() {
+        devs.push(KdeDevice {
+            id: c.device_id,
+            name: format!("{} (Perch)", c.device_name),
+            battery: c.battery,
+            charging: c.charging,
+            notifications: Vec::new(),
+        });
+    }
     let Ok(out) = Command::new("kdeconnect-cli").args(["-a", "--id-name-only"]).output() else {
-        return Vec::new();
+        return devs;
     };
     if !out.status.success() {
-        return Vec::new();
+        return devs;
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    let mut devs = Vec::new();
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() {
@@ -605,7 +614,17 @@ impl Panel for KdeConnectPanel {
             Action::KdeRing => {
                 if let Some(dev) = self.current_device() {
                     let id = dev.id.clone();
-                    let _ = Command::new("kdeconnect-cli").args(["-d", &id, "--ring"]).spawn();
+                    let hub = crate::phone_bridge::global_companion_hub();
+                    if hub.has_device(&id) {
+                        let _ = hub.send_to(
+                            &id,
+                            &dynamic_perch_core::bridge_proto::BridgeEnvelope::RingPhone {
+                                device_id: id.clone(),
+                            },
+                        );
+                    } else {
+                        let _ = Command::new("kdeconnect-cli").args(["-d", &id, "--ring"]).spawn();
+                    }
                     self.status = format!("Ringing {}...", dev.name);
                 }
                 true

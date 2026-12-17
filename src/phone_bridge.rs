@@ -7,9 +7,13 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Command, Output, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
+
+use dynamic_perch_core::bridge_proto::{
+    BridgeCallDirection, BridgeEnvelope, CompanionHub,
+};
 
 use crate::call::{
     AdbCallSnapshot, AdbCallState, CallInfo, CallNotifKind, CallSignal,
@@ -25,6 +29,12 @@ pub const BRIDGE_CMD_TIMEOUT: Duration = Duration::from_secs(4);
 const NOTIFY_CACHE_TTL: Duration = Duration::from_secs(15);
 
 static MONITOR_STARTED: AtomicBool = AtomicBool::new(false);
+static COMPANION_HUB: OnceLock<CompanionHub> = OnceLock::new();
+static NEXT_CMD_SEQ: AtomicU64 = AtomicU64::new(1);
+
+pub fn global_companion_hub() -> &'static CompanionHub {
+    COMPANION_HUB.get_or_init(CompanionHub::new)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BridgeError {
@@ -927,6 +937,24 @@ impl PhoneBridge for CompositePhoneBridge {
             }
         }
 
+        let hub = global_companion_hub();
+        if hub.has_device(&call.device_id) {
+            let cmd_id = format!("cmd-{}", NEXT_CMD_SEQ.fetch_add(1, Ordering::Relaxed));
+            if hub
+                .send_to(
+                    &call.device_id,
+                    &BridgeEnvelope::CallCommand {
+                        command_id: cmd_id,
+                        action: "pick_up".into(),
+                        number: String::new(),
+                    },
+                )
+                .is_ok()
+            {
+                return Ok(());
+            }
+        }
+
         if cfg.prefer_adb || call.source == CallSource::Adb {
             match self.adb.pick_up(call) {
                 Ok(()) => return Ok(()),
@@ -966,6 +994,24 @@ impl PhoneBridge for CompositePhoneBridge {
             match self.cmd.hang_up(call) {
                 Ok(()) => return Ok(()),
                 Err(e) => return Err(e),
+            }
+        }
+
+        let hub = global_companion_hub();
+        if hub.has_device(&call.device_id) {
+            let cmd_id = format!("cmd-{}", NEXT_CMD_SEQ.fetch_add(1, Ordering::Relaxed));
+            if hub
+                .send_to(
+                    &call.device_id,
+                    &BridgeEnvelope::CallCommand {
+                        command_id: cmd_id,
+                        action: "hang_up".into(),
+                        number: String::new(),
+                    },
+                )
+                .is_ok()
+            {
+                return Ok(());
             }
         }
 
@@ -1017,6 +1063,125 @@ impl PhoneBridge for CompositePhoneBridge {
 pub fn start_call_monitor(tx: EventSender, bridge: Arc<CompositePhoneBridge>) {
     if MONITOR_STARTED.swap(true, Ordering::SeqCst) {
         return;
+    }
+
+    // 0. Dynamic Perch Android Companion Bridge TCP listener
+    {
+        let port = bridge.config_snapshot().companion_port;
+        let hub = global_companion_hub().clone();
+        let hub_for_cb = hub.clone();
+        let tx_c = tx.clone();
+        hub.start_listener(port, move |peer_id, env| match env {
+            BridgeEnvelope::Hello { device_name, .. } => {
+                let list = hub_for_cb
+                    .connected_devices()
+                    .into_iter()
+                    .map(|d| crate::events::KdeDevice {
+                        id: d.device_id,
+                        name: d.device_name,
+                        battery: d.battery,
+                        charging: d.charging,
+                        notifications: Vec::new(),
+                    })
+                    .collect();
+                tx_c.send(AppEvent::KdeConnect(list));
+                tx_c.send(AppEvent::StatusToast(format!("{device_name} connected")));
+            }
+            BridgeEnvelope::CallState {
+                device_id,
+                device_name,
+                state,
+                caller_name,
+                number,
+                notif_id,
+            } => {
+                let dev = if device_id.is_empty() {
+                    peer_id.to_string()
+                } else {
+                    device_id
+                };
+                match state.as_str() {
+                    "ringing" => tx_c.send(AppEvent::CallSignal(CallSignal::Incoming {
+                        device_id: dev,
+                        device_name,
+                        contact_name: caller_name,
+                        number,
+                        notif_public_id: notif_id,
+                        notif_internal_id: None,
+                        actions: vec!["Answer".into(), "Decline".into()],
+                        source: CallSource::TelephonySignal,
+                    })),
+                    "offhook" => tx_c.send(AppEvent::CallSignal(CallSignal::BecameActive {
+                        device_id: dev,
+                        device_name,
+                        contact_name: caller_name,
+                        number,
+                        notif_public_id: notif_id,
+                        notif_internal_id: None,
+                        actions: vec!["Hang Up".into()],
+                        source: CallSource::TelephonySignal,
+                    })),
+                    "missed" => tx_c.send(AppEvent::CallSignal(CallSignal::Ended {
+                        device_id: dev,
+                        notif_public_id: notif_id,
+                        reason: EndReason::Missed,
+                    })),
+                    _ => tx_c.send(AppEvent::CallSignal(CallSignal::Ended {
+                        device_id: dev,
+                        notif_public_id: notif_id,
+                        reason: EndReason::RemoteHangup,
+                    })),
+                }
+            }
+            BridgeEnvelope::RecentCallsSync { calls, .. } => {
+                let mapped = calls
+                    .into_iter()
+                    .map(|c| crate::panels::calls::RecentCall {
+                        name: c.name,
+                        number: c.number,
+                        direction: match c.direction {
+                            BridgeCallDirection::Incoming => crate::panels::calls::CallDirection::Incoming,
+                            BridgeCallDirection::Outgoing => crate::panels::calls::CallDirection::Outgoing,
+                            BridgeCallDirection::Missed => crate::panels::calls::CallDirection::Missed,
+                        },
+                        timestamp: c.timestamp,
+                        device_id: if c.device_id.is_empty() {
+                            peer_id.to_string()
+                        } else {
+                            c.device_id
+                        },
+                    })
+                    .collect();
+                tx_c.send(AppEvent::RecentCallsSynced(mapped));
+            }
+            BridgeEnvelope::NotificationPosted {
+                app,
+                title,
+                body,
+                ..
+            } => {
+                let now_hm = chrono::Local::now().format("%I:%M %p").to_string();
+                let summary = if title.is_empty() { app.clone() } else { title.clone() };
+                tx_c.send(AppEvent::NotificationNew(crate::events::NotifEntry {
+                    id: NEXT_CMD_SEQ.fetch_add(1, Ordering::Relaxed),
+                    app: app.clone(),
+                    summary: summary.clone(),
+                    body: body.clone(),
+                    time: now_hm,
+                }));
+                tx_c.send(AppEvent::Popup(crate::events::PopupKind::Notice {
+                    icon: "📱".into(),
+                    title: if app.is_empty() { summary } else { format!("{app}: {summary}") },
+                    body,
+                }));
+            }
+            BridgeEnvelope::ClipboardSync { text, .. } => {
+                if !text.is_empty() {
+                    tx_c.send(AppEvent::ClipboardText(text));
+                }
+            }
+            _ => {}
+        });
     }
 
     // 1. Resilient D-Bus monitor thread (auto-restarts on exit with 2s backoff)
