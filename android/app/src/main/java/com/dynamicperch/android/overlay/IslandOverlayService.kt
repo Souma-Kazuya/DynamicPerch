@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
 import android.os.Build
 import android.os.IBinder
@@ -124,7 +125,11 @@ class IslandOverlayService : Service() {
     override fun onCreate() {
         super.onCreate()
         BridgeCoordinator.init(this)
-        startForeground(NOTIF_ID, buildForegroundNotif())
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(NOTIF_ID, buildForegroundNotif(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(NOTIF_ID, buildForegroundNotif())
+        }
 
         if (!Settings.canDrawOverlays(this)) {
             stopSelf()
