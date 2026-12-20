@@ -10,7 +10,11 @@ pub struct ReleaseInfo {
 }
 
 pub fn parse_semver(v: &str) -> Option<(u64, u64, u64)> {
-    let core = v.trim().trim_start_matches('v').split('-').next()?;
+    let core = v
+        .trim()
+        .trim_start_matches(|c: char| matches!(c, 'v' | 'V' | '.'))
+        .split('-')
+        .next()?;
     let mut parts = core.split('.');
     let maj = parts.next()?.parse().ok()?;
     let min = parts.next().unwrap_or("0").parse().ok()?;
@@ -45,6 +49,7 @@ mod tests {
     fn compares_semver_versions_accurately() {
         assert!(is_newer("0.2.0", "0.1.0"));
         assert!(is_newer("v1.0.0", "0.9.9"));
+        assert!(is_newer("v.0.5.0", "0.4.0"));
         assert!(!is_newer("0.1.0", "0.1.0"));
         assert!(!is_newer("0.1.0", "0.2.0"));
     }

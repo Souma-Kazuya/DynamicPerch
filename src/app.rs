@@ -1207,7 +1207,7 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                         let _ = std::process::Command::new("notify-send")
                             .args(["Dynamic Perch", &format!("Updated to v{version} — restarting")])
                             .spawn();
-                        let _ = std::process::Command::new(relaunch_path).spawn();
+                        crate::updater::spawn_clean_relaunch(relaunch_path);
                         s.app.quit();
                     }
                     AppEvent::ConfigUpdated(new_cfg) => {

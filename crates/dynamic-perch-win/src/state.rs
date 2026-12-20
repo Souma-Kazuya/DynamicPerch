@@ -276,7 +276,7 @@ impl WinIslandState {
                 }
             }
             Action::OpenUpdate => {
-                if let Some(info) = self.update_offer.clone() {
+                if let Some(info) = self.update_offer.take() {
                     updater::install_update(info, self.tx.clone());
                     self.toast = Some(("Downloading update...".into(), Instant::now()));
                 }

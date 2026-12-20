@@ -326,7 +326,7 @@ pub fn open_settings_window(app: &gtk4::Application, initial: Config, tx: EventS
         let cfg_u = cfg.clone();
         check_upd.connect_clicked(move |_| {
             let auto = cfg_u.borrow().general.auto_install_updates;
-            crate::updater::check_for_update(tx_u.clone(), auto);
+            crate::updater::check_for_update_with_feedback(tx_u.clone(), auto, true);
         });
     }
     data_box.append(&open_data);

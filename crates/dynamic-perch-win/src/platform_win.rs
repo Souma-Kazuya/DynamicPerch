@@ -155,15 +155,21 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam
     match msg {
         WM_TIMER => {
             let mut need_draw = false;
+            let mut quit_for_update = false;
             let mut tx_for_poll: Option<(EventSender, String, CompanionHub)> = None;
             RT.with(|cell| {
                 let mut guard = cell.borrow_mut();
                 if let Some(rt) = guard.as_mut() {
                     while let Ok(ev) = rt.rx.try_recv() {
-                        if matches!(ev, WinAppEvent::TriggerScreenshot) {
-                            capture_screen_to_disk(&rt.state.tx);
-                        } else {
-                            rt.state.handle_event(ev);
+                        match ev {
+                            WinAppEvent::TriggerScreenshot => {
+                                capture_screen_to_disk(&rt.state.tx);
+                            }
+                            WinAppEvent::UpdateInstalled { relaunch_path, .. } => {
+                                updater::spawn_self_replace_and_relaunch(&relaunch_path);
+                                quit_for_update = true;
+                            }
+                            other => rt.state.handle_event(other),
                         }
                         need_draw = true;
                     }
@@ -183,6 +189,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam
                     }
                 }
             });
+            if quit_for_update {
+                unsafe { PostQuitMessage(0); }
+                return 0;
+            }
             if let Some((tx, _place, hub)) = tx_for_poll {
                 tx.send(WinAppEvent::Companions(hub.connected_devices()));
                 poll_system_async(tx);
@@ -320,7 +330,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam
                 }),
                 ID_TRAY_PAUSE => RT.with(|c| if let Some(r) = c.borrow_mut().as_mut() { r.state.handle_event(WinAppEvent::TogglePause); }),
                 ID_TRAY_UPDATE => RT.with(|c| if let Some(r) = c.borrow_mut().as_mut() {
-                    updater::check_for_update(r.state.tx.clone(), r.state.cfg.general.auto_install_updates);
+                    updater::check_for_update_with_feedback(r.state.tx.clone(), r.state.cfg.general.auto_install_updates, true);
                 }),
                 ID_TRAY_QUIT => unsafe { PostQuitMessage(0); },
                 _ => {}
