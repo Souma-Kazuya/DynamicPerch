@@ -47,7 +47,7 @@ object BridgeCodec {
         put("device_id", deviceId)
         put("device_name", deviceName)
         put("platform", "android")
-        put("version", "0.4.0")
+        put("version", "0.5.0")
         if (battery != null) put("battery", battery) else put("battery", JSONObject.NULL)
         put("charging", charging)
     }.toString()

@@ -82,7 +82,11 @@ pub fn check_for_update_with_feedback(tx: EventSender, auto_install: bool, inter
             }
             return;
         };
-        let tag = json["tag_name"].as_str().unwrap_or("").trim_start_matches('v').to_string();
+        let tag = json["tag_name"]
+            .as_str()
+            .unwrap_or("")
+            .trim_start_matches(|c: char| matches!(c, 'v' | 'V' | '.'))
+            .to_string();
         if !is_newer(&tag, env!("CARGO_PKG_VERSION")) {
             if interactive {
                 tx.send(AppEvent::StatusToast(format!(

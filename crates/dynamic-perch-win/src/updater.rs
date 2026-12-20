@@ -64,7 +64,11 @@ pub fn check_for_update_with_feedback(tx: EventSender, auto_install: bool, inter
         let Ok(json) = resp.into_json::<serde_json::Value>() else {
             return;
         };
-        let tag = json["tag_name"].as_str().unwrap_or("").trim_start_matches('v').to_string();
+        let tag = json["tag_name"]
+            .as_str()
+            .unwrap_or("")
+            .trim_start_matches(|c: char| matches!(c, 'v' | 'V' | '.'))
+            .to_string();
         if !is_newer(&tag, env!("CARGO_PKG_VERSION")) {
             if interactive {
                 tx.send(WinAppEvent::StatusToast(format!(
