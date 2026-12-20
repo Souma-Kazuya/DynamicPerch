@@ -568,15 +568,20 @@ impl WinIslandState {
         }
 
         if let CallState::Incoming(info) = self.call_tracker.state() {
-            dl.text(RectF::new(inner.x, inner.y + 10.0, inner.w - 170.0, 20.0), format!("📞 {} — Incoming", info.caller_name), TextStyle { size: 13.0, bold: true, color: dl.theme.text, ..Default::default() });
-            dl.text(RectF::new(inner.x, inner.y + 32.0, inner.w - 170.0, 18.0), &info.number, TextStyle { size: 11.0, color: dl.theme.muted, ..Default::default() });
-            let pick = RectF::new(inner.x + inner.w - 156.0, inner.y + 14.0, 70.0, 32.0);
-            let hang = RectF::new(inner.x + inner.w - 80.0, inner.y + 14.0, 76.0, 32.0);
-            dl.button(pick, "Pick Up", true, self.hover.is_some_and(|(hx, hy)| pick.contains(hx, hy)));
-            dl.button(hang, "Hang Up", false, self.hover.is_some_and(|(hx, hy)| hang.contains(hx, hy)));
-            self.hits.push(HitRegion { rect: pick, action: Action::CallPickUp });
-            self.hits.push(HitRegion { rect: hang, action: Action::CallHangUp });
-            return dl;
+            if !self.expanded || h < 100.0 {
+                dl.text(RectF::new(inner.x, inner.y + 10.0, inner.w - 200.0, 20.0), format!("📞 {} — Incoming", info.caller_name), TextStyle { size: 13.0, bold: true, color: dl.theme.text, ..Default::default() });
+                dl.text(RectF::new(inner.x, inner.y + 32.0, inner.w - 200.0, 18.0), &info.number, TextStyle { size: 11.0, color: dl.theme.muted, ..Default::default() });
+                let pick = RectF::new(inner.x + inner.w - 186.0, inner.y + 14.0, 70.0, 32.0);
+                let hang = RectF::new(inner.x + inner.w - 110.0, inner.y + 14.0, 76.0, 32.0);
+                let dis = RectF::new(inner.x + inner.w - 28.0, inner.y + 14.0, 24.0, 32.0);
+                dl.button(pick, "Pick Up", true, self.hover.is_some_and(|(hx, hy)| pick.contains(hx, hy)));
+                dl.button(hang, "Hang Up", false, self.hover.is_some_and(|(hx, hy)| hang.contains(hx, hy)));
+                dl.button(dis, "✕", false, self.hover.is_some_and(|(hx, hy)| dis.contains(hx, hy)));
+                self.hits.push(HitRegion { rect: pick, action: Action::CallPickUp });
+                self.hits.push(HitRegion { rect: hang, action: Action::CallHangUp });
+                self.hits.push(HitRegion { rect: dis, action: Action::CallDismiss });
+                return dl;
+            }
         }
 
         if !self.expanded && h < 100.0 {
@@ -594,10 +599,16 @@ impl WinIslandState {
                 return dl;
             }
             if let CallState::Active(info) = self.call_tracker.state() {
-                dl.text(RectF::new(inner.x, inner.y, inner.w - 80.0, inner.h), format!("🟢 On Call · {}", info.caller_name), TextStyle { size: 12.0, bold: true, color: dl.theme.ok, ..Default::default() });
-                let hang = RectF::new(inner.x + inner.w - 72.0, inner.y + 4.0, 70.0, (inner.h - 8.0).max(20.0));
-                dl.button(hang, "Hang Up", false, false);
+                let secs = info.connected_at.map(|t| t.elapsed().as_secs()).unwrap_or(0);
+                let dur = format!("{:02}:{:02}", secs / 60, secs % 60);
+                dl.text(RectF::new(inner.x, inner.y, inner.w - 146.0, inner.h), format!("🟢 On Call · {}", info.caller_name), TextStyle { size: 12.0, bold: true, color: dl.theme.ok, ..Default::default() });
+                dl.text(RectF::new(inner.x + inner.w - 144.0, inner.y, 44.0, inner.h), &dur, TextStyle { size: 11.0, bold: true, mono: true, color: dl.theme.ok, align: Align::Right, ..Default::default() });
+                let hang = RectF::new(inner.x + inner.w - 94.0, inner.y + 4.0, 68.0, (inner.h - 8.0).max(20.0));
+                let dis = RectF::new(inner.x + inner.w - 22.0, inner.y + 4.0, 22.0, (inner.h - 8.0).max(20.0));
+                dl.button(hang, "Hang Up", false, self.hover.is_some_and(|(hx, hy)| hang.contains(hx, hy)));
+                dl.button(dis, "✕", false, self.hover.is_some_and(|(hx, hy)| dis.contains(hx, hy)));
                 self.hits.push(HitRegion { rect: hang, action: Action::CallHangUp });
+                self.hits.push(HitRegion { rect: dis, action: Action::CallDismiss });
                 return dl;
             }
             let now = Local::now();
@@ -608,23 +619,52 @@ impl WinIslandState {
             return dl;
         }
 
+        // Expanded persistent call banner (so Call Receiver stays visible even when notch is expanded)
+        let call_offset = if let Some(info) = self.call_tracker.state().info() {
+            let bar = RectF::new(inner.x, inner.y + 2.0, inner.w, 30.0);
+            dl.fill_round(bar, 8.0, dl.theme.surface);
+            let is_in = self.call_tracker.state().is_incoming();
+            let secs = info.connected_at.map(|t| t.elapsed().as_secs()).unwrap_or(0);
+            let lbl = if is_in {
+                format!("📞 Incoming · {}", info.caller_name)
+            } else {
+                format!("🟢 On Call ({:02}:{:02}) · {}", secs / 60, secs % 60, info.caller_name)
+            };
+            dl.text(RectF::new(bar.x + 10.0, bar.y, bar.w - 190.0, bar.h), lbl, TextStyle { size: 11.5, bold: true, color: dl.theme.text, ..Default::default() });
+            if is_in {
+                let pick = RectF::new(bar.x + bar.w - 178.0, bar.y + 3.0, 64.0, 24.0);
+                dl.button(pick, "Pick Up", true, self.hover.is_some_and(|(hx, hy)| pick.contains(hx, hy)));
+                self.hits.push(HitRegion { rect: pick, action: Action::CallPickUp });
+            }
+            let hang = RectF::new(bar.x + bar.w - 108.0, bar.y + 3.0, 72.0, 24.0);
+            let dis = RectF::new(bar.x + bar.w - 30.0, bar.y + 3.0, 24.0, 24.0);
+            dl.button(hang, "Hang Up", false, self.hover.is_some_and(|(hx, hy)| hang.contains(hx, hy)));
+            dl.button(dis, "✕", false, self.hover.is_some_and(|(hx, hy)| dis.contains(hx, hy)));
+            self.hits.push(HitRegion { rect: hang, action: Action::CallHangUp });
+            self.hits.push(HitRegion { rect: dis, action: Action::CallDismiss });
+            36.0
+        } else {
+            0.0
+        };
+
         // Expanded strip + active panel
+        let strip_y = inner.y + call_offset;
         let strip_h = 30.0;
         let n = self.tab_ids.len().max(1);
         let tw = ((inner.w - 4.0 * (n - 1) as f32) / n as f32).min(42.0);
         for (i, id) in self.tab_ids.iter().enumerate() {
-            let r = RectF::new(inner.x + i as f32 * (tw + 4.0), inner.y + 2.0, tw, strip_h);
+            let r = RectF::new(inner.x + i as f32 * (tw + 4.0), strip_y + 2.0, tw, strip_h);
             dl.button(r, id.icon(), i == self.active_tab, self.hover.is_some_and(|(hx, hy)| r.contains(hx, hy)));
             self.hits.push(HitRegion { rect: r, action: Action::SelectTab(*id) });
         }
 
         if let Some(info) = &self.update_offer {
-            let ur = RectF::new(inner.x + inner.w - 110.0, inner.y + 4.0, 110.0, 24.0);
+            let ur = RectF::new(inner.x + inner.w - 110.0, strip_y + 4.0, 110.0, 24.0);
             dl.button(ur, &format!("↑ v{}", info.version), true, false);
             self.hits.push(HitRegion { rect: ur, action: Action::OpenUpdate });
         }
 
-        let content = RectF::new(inner.x, inner.y + strip_h + 10.0, inner.w, (inner.h - strip_h - 14.0).max(40.0));
+        let content = RectF::new(inner.x, strip_y + strip_h + 10.0, inner.w, (inner.h - call_offset - strip_h - 14.0).max(40.0));
         if let Some(active_id) = self.tab_ids.get(self.active_tab).copied() {
             self.panels.draw(active_id, &mut dl, content, &mut self.hits, &self.cfg, self.hover);
         }

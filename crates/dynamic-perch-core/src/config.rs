@@ -455,10 +455,10 @@ pub fn save_json<T: Serialize>(name: &str, value: &T) {
     let dir = data_dir();
     let path = dir.join(name);
     let tmp = dir.join(format!("{name}.tmp"));
-    if let Ok(bytes) = serde_json::to_vec_pretty(value) {
-        if std::fs::write(&tmp, bytes).is_ok() {
-            let _ = std::fs::rename(&tmp, &path);
-        }
+    if let Ok(bytes) = serde_json::to_vec_pretty(value)
+        && std::fs::write(&tmp, bytes).is_ok()
+    {
+        let _ = std::fs::rename(&tmp, &path);
     }
 }
 

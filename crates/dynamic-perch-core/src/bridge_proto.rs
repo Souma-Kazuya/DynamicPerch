@@ -240,48 +240,48 @@ where
     let mut line = String::new();
     while reader.read_line(&mut line).unwrap_or(0) > 0 {
         let trimmed = line.trim();
-        if !trimmed.is_empty() {
-            if let Ok(env) = serde_json::from_str::<BridgeEnvelope>(trimmed) {
-                match &env {
-                    BridgeEnvelope::Ping => {
-                        let _ = hub.send_to(&dev_id, &BridgeEnvelope::Pong);
-                    }
-                    BridgeEnvelope::Hello {
-                        device_id,
-                        device_name,
-                        battery,
-                        charging,
-                        ..
-                    } => {
-                        if let Ok(mut guard) = hub.peers.lock() {
-                            if let Some(mut entry) = guard.remove(&dev_id) {
-                                if !device_id.is_empty() {
-                                    dev_id = device_id.clone();
-                                }
-                                entry.info.device_id = dev_id.clone();
-                                entry.info.device_name = device_name.clone();
-                                entry.info.battery = *battery;
-                                entry.info.charging = *charging;
-                                guard.insert(dev_id.clone(), entry);
-                            }
-                        }
-                        let _ = hub.send_to(
-                            &dev_id,
-                            &BridgeEnvelope::Hello {
-                                device_id: "desktop".into(),
-                                device_name: "Dynamic Perch PC".into(),
-                                platform: std::env::consts::OS.into(),
-                                version: env!("CARGO_PKG_VERSION").into(),
-                                battery: None,
-                                charging: false,
-                            },
-                        );
-                        let _ = hub.send_to(&dev_id, &BridgeEnvelope::RequestRecentCalls);
-                    }
-                    _ => {}
+        if !trimmed.is_empty()
+            && let Ok(env) = serde_json::from_str::<BridgeEnvelope>(trimmed)
+        {
+            match &env {
+                BridgeEnvelope::Ping => {
+                    let _ = hub.send_to(&dev_id, &BridgeEnvelope::Pong);
                 }
-                on_message(&dev_id, env);
+                BridgeEnvelope::Hello {
+                    device_id,
+                    device_name,
+                    battery,
+                    charging,
+                    ..
+                } => {
+                    if let Ok(mut guard) = hub.peers.lock()
+                        && let Some(mut entry) = guard.remove(&dev_id)
+                    {
+                        if !device_id.is_empty() {
+                            dev_id = device_id.clone();
+                        }
+                        entry.info.device_id = dev_id.clone();
+                        entry.info.device_name = device_name.clone();
+                        entry.info.battery = *battery;
+                        entry.info.charging = *charging;
+                        guard.insert(dev_id.clone(), entry);
+                    }
+                    let _ = hub.send_to(
+                        &dev_id,
+                        &BridgeEnvelope::Hello {
+                            device_id: "desktop".into(),
+                            device_name: "Dynamic Perch PC".into(),
+                            platform: std::env::consts::OS.into(),
+                            version: env!("CARGO_PKG_VERSION").into(),
+                            battery: None,
+                            charging: false,
+                        },
+                    );
+                    let _ = hub.send_to(&dev_id, &BridgeEnvelope::RequestRecentCalls);
+                }
+                _ => {}
             }
+            on_message(&dev_id, env);
         }
         line.clear();
     }

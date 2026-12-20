@@ -23,6 +23,8 @@ data class ActiveCallUi(
     val isRinging: Boolean,
     val isActive: Boolean,
     val startedAtMs: Long = System.currentTimeMillis(),
+    val connectedAtMs: Long? = null,
+    val notifKey: String? = null,
 )
 
 data class MediaUi(
@@ -66,7 +68,54 @@ object IslandStore {
     fun setTab(tab: IslandTab) = _state.update { it.copy(activeTab = tab) }
     fun setTheme(theme: PerchThemePreset) = _state.update { it.copy(theme = theme) }
     fun setShape(shape: PerchShape) = _state.update { it.copy(shape = shape) }
+
     fun setCall(call: ActiveCallUi?) = _state.update { it.copy(call = call) }
+
+    /** Updates or creates call state while preserving richer caller name / number / start timestamps. */
+    fun upsertCall(
+        callerName: String,
+        number: String,
+        isRinging: Boolean,
+        isActive: Boolean,
+        notifKey: String? = null,
+    ) {
+        _state.update { cur ->
+            val old = cur.call
+            val mergedName = when {
+                callerName.isNotBlank() && callerName != "Incoming Call" && callerName != "Ongoing Call" -> callerName
+                old != null && old.callerName.isNotBlank() -> old.callerName
+                number.isNotBlank() -> number
+                isRinging -> "Incoming Call"
+                else -> "Ongoing Call"
+            }
+            val mergedNum = number.ifBlank { old?.number.orEmpty() }
+            val mergedNotif = notifKey ?: old?.notifKey
+            val now = System.currentTimeMillis()
+            val connectedAt = when {
+                isActive && old?.connectedAtMs != null -> old.connectedAtMs
+                isActive -> now
+                else -> null
+            }
+            cur.copy(
+                call = ActiveCallUi(
+                    callerName = mergedName,
+                    number = mergedNum,
+                    isRinging = isRinging,
+                    isActive = isActive,
+                    startedAtMs = old?.startedAtMs ?: now,
+                    connectedAtMs = connectedAt,
+                    notifKey = mergedNotif,
+                )
+            )
+        }
+    }
+
+    fun clearCallIfNotifMatches(notifKey: String) {
+        _state.update { cur ->
+            if (cur.call?.notifKey == notifKey) cur.copy(call = null) else cur
+        }
+    }
+
     fun setMedia(media: MediaUi) = _state.update { it.copy(media = media) }
     fun setRecentCalls(list: List<WireRecentCall>) = _state.update { it.copy(recentCalls = list) }
     fun setTorch(on: Boolean) = _state.update { it.copy(torchOn = on) }

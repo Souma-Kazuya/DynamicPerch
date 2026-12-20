@@ -4,9 +4,12 @@ import androidx.compose.ui.graphics.Color
 import com.dynamicperch.android.bridge.BridgeCodec
 import com.dynamicperch.android.bridge.BridgeIncoming
 import com.dynamicperch.android.bridge.WireRecentCall
+import com.dynamicperch.android.model.IslandStore
 import com.dynamicperch.android.ui.PerchThemePreset
 import com.dynamicperch.android.ui.paletteFor
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -37,5 +40,26 @@ class BridgeProtocolTest {
         assertTrue(glass.bg != cyber.bg)
         assertEquals(Color(0xFFFCEE09), cyber.accent)
         assertEquals(PerchThemePreset.LiquidGlass, glass.preset)
+    }
+
+    @Test
+    fun callReceiverUpsertMergesCallerInfoAndClearsCleanly() {
+        IslandStore.setCall(null)
+        IslandStore.upsertCall("", "", isRinging = true, isActive = false, notifKey = "n1")
+        assertEquals("Incoming Call", IslandStore.state.value.call?.callerName)
+
+        IslandStore.upsertCall("Alice", "+15550199", isRinging = true, isActive = false)
+        val c = IslandStore.state.value.call
+        assertNotNull(c)
+        assertEquals("Alice", c?.callerName)
+        assertEquals("+15550199", c?.number)
+        assertEquals("n1", c?.notifKey)
+
+        IslandStore.upsertCall("", "", isRinging = false, isActive = true)
+        assertTrue(IslandStore.state.value.call?.isActive == true)
+        assertEquals("Alice", IslandStore.state.value.call?.callerName)
+
+        IslandStore.clearCallIfNotifMatches("n1")
+        assertNull(IslandStore.state.value.call)
     }
 }

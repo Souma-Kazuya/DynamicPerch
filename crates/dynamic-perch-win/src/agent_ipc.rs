@@ -66,11 +66,11 @@ where
         prompt,
         reply_tx: Some(rtx),
     });
-    if let Ok(reply) = rrx.recv() {
-        if let Ok(json) = serde_json::to_string(&reply) {
-            let _ = writeln!(stream, "{json}");
-            let _ = stream.flush();
-        }
+    if let Ok(reply) = rrx.recv()
+        && let Ok(json) = serde_json::to_string(&reply)
+    {
+        let _ = writeln!(stream, "{json}");
+        let _ = stream.flush();
     }
 }
 

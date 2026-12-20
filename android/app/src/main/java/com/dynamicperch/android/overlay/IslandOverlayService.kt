@@ -17,6 +17,7 @@ import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -30,9 +31,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -40,6 +43,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -63,10 +67,12 @@ import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.dynamicperch.android.MainActivity
+import com.dynamicperch.android.model.ActiveCallUi
 import com.dynamicperch.android.model.IslandStore
 import com.dynamicperch.android.model.IslandTab
 import com.dynamicperch.android.model.IslandUiState
 import com.dynamicperch.android.service.BridgeCoordinator
+import com.dynamicperch.android.service.CallStateReceiver
 import com.dynamicperch.android.service.PhoneActions
 import com.dynamicperch.android.ui.PerchPalette
 import com.dynamicperch.android.ui.PerchShape
@@ -119,6 +125,7 @@ class IslandOverlayService : Service() {
     private var windowManager: WindowManager? = null
     private var composeView: ComposeView? = null
     private var owner: OverlayLifecycleOwner? = null
+    private var callReceiver: CallStateReceiver? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -136,6 +143,7 @@ class IslandOverlayService : Service() {
             return
         }
 
+        callReceiver = CallStateReceiver.registerDynamic(this)
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         val lifecycleOwner = OverlayLifecycleOwner().also { it.start() }
         owner = lifecycleOwner
@@ -174,6 +182,8 @@ class IslandOverlayService : Service() {
     }
 
     override fun onDestroy() {
+        CallStateReceiver.unregisterDynamic(this, callReceiver)
+        callReceiver = null
         composeView?.let { v -> runCatching { windowManager?.removeView(v) } }
         composeView = null
         owner?.destroy()
@@ -209,9 +219,11 @@ class IslandOverlayService : Service() {
 private fun DynamicIslandOverlayContent(ui: IslandUiState, context: Context) {
     val pal = paletteFor(ui.theme)
     var clockStr by remember { mutableStateOf("") }
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         while (true) {
-            clockStr = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date())
+            nowMs = System.currentTimeMillis()
+            clockStr = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(nowMs))
             delay(1000)
         }
     }
@@ -221,10 +233,10 @@ private fun DynamicIslandOverlayContent(ui: IslandUiState, context: Context) {
         ui.shape == PerchShape.Hanging -> RoundedCornerShape(
             topStart = 8.dp,
             topEnd = 8.dp,
-            bottomStart = if (ui.expanded) 22.dp else 16.dp,
-            bottomEnd = if (ui.expanded) 22.dp else 16.dp,
+            bottomStart = if (ui.expanded || ui.call != null) 22.dp else 16.dp,
+            bottomEnd = if (ui.expanded || ui.call != null) 22.dp else 16.dp,
         )
-        else -> RoundedCornerShape(if (ui.expanded) 24.dp else 18.dp)
+        else -> RoundedCornerShape(if (ui.expanded || ui.call != null) 24.dp else 18.dp)
     }
 
     val bgBrush = if (ui.theme == PerchThemePreset.LiquidGlass) {
@@ -235,9 +247,18 @@ private fun DynamicIslandOverlayContent(ui: IslandUiState, context: Context) {
         Brush.verticalGradient(listOf(pal.bg, pal.bg))
     }
 
+    val notchWidth by animateDpAsState(
+        targetValue = if (ui.expanded || ui.call != null) 344.dp else 216.dp,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioLowBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "notchWidth",
+    )
+
     Column(
         modifier = Modifier
-            .widthIn(min = 186.dp, max = 356.dp)
+            .width(notchWidth)
             .animateContentSize(
                 animationSpec = spring(
                     dampingRatio = Spring.DampingRatioLowBouncy,
@@ -246,52 +267,50 @@ private fun DynamicIslandOverlayContent(ui: IslandUiState, context: Context) {
             )
             .clip(shape)
             .background(bgBrush)
-            .border(1.2.dp, pal.border, shape)
-            .clickable { IslandStore.setExpanded(!ui.expanded) }
+            .border(1.2.dp, if (ui.call != null) pal.ok.copy(alpha = 0.75f) else pal.border, shape)
             .padding(horizontal = 12.dp, vertical = 7.dp),
     ) {
         val activeCall = ui.call
-        if (activeCall != null && activeCall.isRinging && !ui.expanded) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(activeCall.callerName, color = pal.text, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("Incoming call", color = pal.ok, fontSize = 10.sp)
-                }
-                PillBtn("Accept", pal.ok.copy(alpha = 0.28f), pal.ok) {
-                    PhoneActions.acceptCall(context)
-                }
-                PillBtn("Decline", Color(0x40EF4444), Color(0xFFFCA5A5)) {
-                    PhoneActions.endCall(context)
-                }
+
+        // Always render Call Receiver component in the notch whenever a call is incoming or active
+        if (activeCall != null) {
+            CallReceiverBanner(
+                call = activeCall,
+                nowMs = nowMs,
+                pal = pal,
+                context = context,
+                onToggleExpand = { IslandStore.setExpanded(!ui.expanded) },
+            )
+            if (ui.expanded) {
+                Spacer(modifier = Modifier.height(8.dp))
             }
-        } else if (!ui.expanded) {
+        }
+
+        if (activeCall == null && !ui.expanded) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.width(196.dp),
+                modifier = Modifier
+                    .width(204.dp)
+                    .clickable { IslandStore.setExpanded(true) },
             ) {
                 Text(clockStr, color = pal.text, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 val badge = when {
-                    activeCall != null -> "● Call"
                     ui.media.playing -> "♫ ${ui.media.title}"
                     ui.pcConnected -> "⇄ PC"
                     else -> "●"
                 }
                 Text(
                     badge,
-                    color = if (activeCall != null) pal.ok else pal.accent,
+                    color = pal.accent,
                     fontSize = 11.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 105.dp),
+                    modifier = Modifier.widthIn(max = 108.dp),
                 )
             }
-        } else {
-            // Expanded island
+        } else if (ui.expanded) {
+            // Expanded island tabs + content
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -334,6 +353,75 @@ private fun DynamicIslandOverlayContent(ui: IslandUiState, context: Context) {
                     .height(2.dp)
                     .background(pal.ok)
             )
+        }
+    }
+}
+
+@Composable
+private fun CallReceiverBanner(
+    call: ActiveCallUi,
+    nowMs: Long,
+    pal: PerchPalette,
+    context: Context,
+    onToggleExpand: () -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(pal.surface)
+            .clickable(onClick = onToggleExpand)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(if (call.isRinging) pal.warn else pal.ok)
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                call.callerName.ifBlank { "Incoming Call" },
+                color = pal.text,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val sub = if (call.isRinging) {
+                if (call.number.isNotBlank() && call.number != call.callerName) {
+                    "Incoming · ${call.number}"
+                } else {
+                    "Incoming Call"
+                }
+            } else {
+                val secs = ((nowMs - (call.connectedAtMs ?: call.startedAtMs)).coerceAtLeast(0L)) / 1000L
+                String.format(Locale.US, "Active · %02d:%02d", secs / 60, secs % 60)
+            }
+            Text(
+                sub,
+                color = if (call.isRinging) pal.warn else pal.ok,
+                fontSize = 10.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (call.isRinging) {
+            PillBtn("Accept", pal.ok.copy(alpha = 0.28f), pal.ok) {
+                PhoneActions.acceptCall(context)
+            }
+        }
+        PillBtn(if (call.isRinging) "Decline" else "Hang Up", Color(0x40EF4444), Color(0xFFFCA5A5)) {
+            PhoneActions.endCall(context)
+            if (call.notifKey == "preview-test") {
+                IslandStore.setCall(null)
+            }
+        }
+        PillBtn("✕", pal.surface, pal.muted) {
+            IslandStore.setCall(null)
+            BridgeCoordinator.sendCallState(context, "idle", "", "")
         }
     }
 }

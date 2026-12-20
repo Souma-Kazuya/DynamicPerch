@@ -119,10 +119,26 @@ impl CallTracker {
                 number,
                 notif_id,
             } => {
-                if let Some(cur) = self.state.info() {
-                    if cur.device_id == device_id && cur.number == number && !self.state.is_idle() {
-                        return false;
+                if let CallState::Incoming(cur) = &mut self.state {
+                    if cur.device_id == device_id || cur.device_id.is_empty() || device_id.is_empty() {
+                        if !device_id.is_empty() && cur.device_id.is_empty() {
+                            cur.device_id = device_id;
+                        }
+                        if !number.is_empty() && cur.number.is_empty() {
+                            cur.number = number.clone();
+                        }
+                        if !contact_name.is_empty() && contact_name != "Incoming Call" {
+                            cur.caller_name = contact_name;
+                        } else if !number.is_empty() && (cur.caller_name.is_empty() || cur.caller_name == "Incoming Call") {
+                            cur.caller_name = number;
+                        }
+                        if notif_id.is_some() {
+                            cur.notif_id = notif_id;
+                        }
+                        return true;
                     }
+                } else if self.state.is_active() {
+                    return false;
                 }
                 let seq = self.next_seq;
                 self.next_seq += 1;
@@ -130,7 +146,11 @@ impl CallTracker {
                     seq,
                     device_id,
                     device_name,
-                    caller_name: if contact_name.is_empty() { number.clone() } else { contact_name },
+                    caller_name: if contact_name.is_empty() {
+                        if number.is_empty() { "Incoming Call".into() } else { number.clone() }
+                    } else {
+                        contact_name
+                    },
                     number,
                     notif_id,
                     started_at: now,

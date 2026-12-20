@@ -128,21 +128,42 @@ private fun DynamicPerchDashboard(activity: ComponentActivity) {
                     Text("Notif Access", color = pal.text)
                 }
             }
-            OutlinedButton(
-                onClick = {
-                    val perms = buildList {
-                        add(Manifest.permission.READ_PHONE_STATE)
-                        add(Manifest.permission.ANSWER_PHONE_CALLS)
-                        add(Manifest.permission.READ_CALL_LOG)
-                        add(Manifest.permission.CALL_PHONE)
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            add(Manifest.permission.POST_NOTIFICATIONS)
-                        }
-                    }.toTypedArray()
-                    permsLauncher.launch(perms)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        val perms = buildList {
+                            add(Manifest.permission.READ_PHONE_STATE)
+                            add(Manifest.permission.ANSWER_PHONE_CALLS)
+                            add(Manifest.permission.READ_CALL_LOG)
+                            add(Manifest.permission.CALL_PHONE)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                add(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        }.toTypedArray()
+                        permsLauncher.launch(perms)
+                    }
+                ) {
+                    Text("Grant Call Permissions", color = pal.text)
                 }
-            ) {
-                Text("Grant Call, Dial & Log Permissions", color = pal.text)
+                OutlinedButton(
+                    onClick = {
+                        if (ui.call == null) {
+                            IslandStore.upsertCall(
+                                callerName = "Test Caller",
+                                number = "+15550199",
+                                isRinging = true,
+                                isActive = false,
+                                notifKey = "preview-test",
+                            )
+                            BridgeCoordinator.sendCallState(activity, "ringing", "Test Caller", "+15550199", "preview-test")
+                        } else {
+                            IslandStore.setCall(null)
+                            BridgeCoordinator.sendCallState(activity, "idle", "", "", "preview-test")
+                        }
+                    }
+                ) {
+                    Text(if (ui.call == null) "Test Call Notch" else "Clear Call", color = pal.accent)
+                }
             }
         }
 
