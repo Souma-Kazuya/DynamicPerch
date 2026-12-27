@@ -1,72 +1,108 @@
-# Dynamic Perch
+<p align="center">
+  <img src="assets/logo/variants/dynamic-perch-app-icon.svg" width="92" alt="Dynamic Perch — Swift Perch Logo" />
+</p>
 
-A lightweight, Dynamic-Island-style top notch and optional glass dock for **Linux (Wayland & X11)**, written in Rust with **GTK4**, **`gtk4-layer-shell`**, **Cairo**, and **PangoCairo** — reverse-engineered for Linux from [Rover1218/PixelPerch](https://github.com/Rover1218/PixelPerch).
+<h1 align="center">Dynamic Perch</h1>
 
-## Features
+<p align="center">
+  A lightweight, <strong>Dynamic-Island-style</strong> top notch, live notification &amp; call banner, and optional <strong>Glass Dock</strong> for <strong>Linux</strong>, <strong>Windows</strong>, and <strong>Android</strong>.
+</p>
 
-- **Native Wayland Overlay & Popups**: Uses `gtk4-layer-shell` (`Layer::Overlay`, `Edge::Top`) with VSync-synced critically-damped spring animations, click-through input regions, and transient popups for volume, Caps Lock, reminders, calendar alerts, and desktop notifications.
-- **Themes & Architectures**: Defaults to **Liquid Glass** (translucent frosted glass with specular sheen), plus a **Cyberpunk 2077** gamer HUD architecture (45° chamfered corners, `#FCEE09` cyber yellow & `#00F0FF` neon cyan accents), **Crimson**, **Midnight**, **Forest**, and **Amber**, plus a full **Settings** window.
-- **15 Built-in Tabs**:
-  - **Music (`♫`)**: MPRIS2 playback controls, seek bar, album art (`playerctl`), inline volume (`wpctl`), and optional **LRCLIB** synced lyrics.
-  - **Search (`⌕`)**: Apps (`.desktop`), user files, settings, last 10 opened items (`search.json`), web search, and `Ctrl+Enter` to open the containing folder.
-  - **AI (`✦`)**: One-click launcher for ChatGPT, Claude, Gemini, and Perplexity.
-  - **Calendar & Reminders (`◫`)**: Month grid with day dots, natural-language reminders (`"call mum 6pm"`, `"dentist tomorrow 9:30"`, `"report friday 10am"`, `"tea in 5 min"`) with live understood preview, and `.ics` calendar feeds (Google Calendar, Outlook, Todoist) with 10-minute alerts.
-  - **Notes (`✎`)**: Auto-saved scratchpad (`~/.local/share/dynamic-perch/notes.txt`).
-  - **File Shelf (`▤`)**: Drop files onto the notch (**Keep on Shelf**, **Convert**, or **Send to Phone**), with Copy/Move switch.
-  - **Widgets (`◷`)**: Open-Meteo weather with offline timezone auto-detection (`/etc/localtime` / `timedatectl`) + city override, `/proc/mounts` disk usage, and countdown timer.
-  - **Recent Calls & Quick Dial (`☎`)**: Logs incoming, outgoing, and missed calls (`calls.json`), syncs Android call logs via ADB, and quick-dials any number or recent caller via **KDE Connect** (`--share "tel:..."`) or ADB.
-  - **Tools (`✂`)**: Region & fullscreen screenshots (`screenshots/`) and local multi-format file converter (`magick`, `ffmpeg`, `pdftotext`, `pdftoppm`, `libreoffice`).
-  - **Task Manager (`◈`)**: Live `/proc` CPU/RAM monitor and process list with `SIGTERM` end-task.
-  - **Screen Time (`◴`)**: Tracks foreground app usage today and over the last 7 days (`screentime.json`).
-  - **Clipboard (`❐`)**: Background Wayland clipboard history (`wl-paste` / `wl-copy`) with live search filter and pinning.
-  - **Notifications (`🔔`)**: Captures `org.freedesktop.Notifications` via `dbus-monitor` with popup banners and dismiss/clear.
-  - **Quick Controls (`⚙`)**: 2-page control center (Volume, Brightness, Wi-Fi + network list subpage, Bluetooth + device list subpage, Mic mute, Night Light, and Do Not Disturb).
-  - **KDE Connect & Phone Calls (`⇄`)**: Live phone battery & alerts in the collapsed pill, **incoming call Pick Up / Hang Up** notch popup + persistent active-call Hang Up pill, Ring/Ping/Push Clip/Browse Files, Quick Share Text & SMS, Clear Notifications (`qdbus6`), and mini phone screen preview (`adb` / `scrcpy`).
-- **Optional Glass Dock**: Enable in **Settings → Dock** for a pinned-app dock (Bottom/Top/Left/Right) with file drop and clock.
-- **AI Agent Confirmations in the Notch** (Claude Code, Cursor, Gemini CLI, Antigravity IDE, Codex, Grokbot):
-  - **One-click Hook Installer**: Run `./target/release/dynamic-perch --install-hooks` (or click **Install AI Agent Hooks** in **Settings → General**) to route **Claude Code** (`PermissionRequest`), **Cursor** (`beforeShellExecution`), and **Gemini CLI** (`BeforeTool`) confirmations straight into the notch (**Allow / Deny**).
-  - **Automatic IDE / Notification Interception**: Desktop notifications from Claude, Codex, Cursor, Gemini, Antigravity, or Grokbot requesting approval/permission automatically open the notch with a **Focus App** / **Dismiss** prompt.
-  - **Direct CLI / Hook Mode**:
-    ```bash
-    dynamic-perch --ask "Allow shell command?" --detail "rm -rf build/" --agent "Codex"
-    dynamic-perch --hook claude   # reads hook JSON on stdin, outputs native allow/deny JSON
-    dynamic-perch --notify "Build completed" --detail "All tests passed" --agent "Grokbot"
-    ```
-- **AI Agent Confirmations in the Notch** (Claude Code, Cursor, Gemini CLI, Antigravity IDE, Codex, Grokbot):
-  - **One-click Hook Installer**: Run `./target/release/dynamic-perch --install-hooks` (or click **Install AI Agent Hooks** in **Settings → General**) to route **Claude Code** (`PermissionRequest`), **Cursor** (`beforeShellExecution`), and **Gemini CLI** (`BeforeTool`) confirmations straight into the notch (**Allow / Deny**).
-  - **Automatic IDE / Notification Interception**: Desktop notifications from Claude, Codex, Cursor, Gemini, Antigravity, or Grokbot requesting approval/permission automatically open the notch with a **Focus App** / **Dismiss** prompt.
-  - **Direct CLI / Hook Mode**:
-    ```bash
-    dynamic-perch --ask "Allow shell command?" --detail "rm -rf build/" --agent "Codex"
-    dynamic-perch --hook claude   # reads hook JSON on stdin, outputs native allow/deny JSON
-    dynamic-perch --notify "Build completed" --detail "All tests passed" --agent "Grokbot"
-    ```
-- **File Preview & CLI Triggers**: `--preview <file>` (`Space` / `Esc` to close, `←`/`→` next file), `--search`, `--screenshot`, `--settings`.
+<p align="center">
+  <img src="assets/logo/swift-perch-rendered-banner.jpg" width="100%" alt="Dynamic Perch Banner" />
+</p>
 
-## Dependencies (Arch Linux)
+Dynamic Perch sits unobtrusively at the top of your screen as a compact pill or hanging notch and smoothly expands on hover or activity into an interactive command center for media, calls, AI assistants, files, quick controls, and system monitoring.
+
+## Demo
+
+<video src="docs/dynamic-perch-promo.mp4" controls playsinline width="100%"></video>
+
+[▶ Watch Demo Video (MP4)](docs/dynamic-perch-promo.mp4)
+
+---
+
+## Platforms at a Glance
+
+| Platform | Experience | Highlights |
+| :--- | :--- | :--- |
+| **Linux (Wayland & X11)** | Native GTK4 + Layer Shell overlay | 15 interactive tabs, optional Glass Dock, KDE Connect & Bluetooth HFP calls, AppImage support |
+| **Windows 10 / 11** | Native Win32 / GDI+ layered overlay | Start Menu search, system media & volume, drives & tasks, screenshots, Android companion link |
+| **Android (8.0+)** | Jetpack Compose cutout overlay + Companion | On-device Dynamic Island overlay and token-paired LAN bridge to your Linux or Windows PC |
+
+---
+
+## Themes & Visual Styles
+
+- **6 Built-in Themes**: **Liquid Glass** (default frosted glass), **Cyberpunk 2077** (chamfered gamer HUD), **Crimson**, **Midnight**, **Forest**, and **Amber** (plus custom color themes).
+- **Notch Shapes**: Switch between a **Hanging Notch** attached to the top edge or a **Floating Pill**.
+- **Closed Idle Modes**: Display a live **Clock**, minimal **Pill**, or **Thin Line** when collapsed, with compact live indicators for active calls, music, timers, notifications, and phone battery.
+
+---
+
+## What's Inside
+
+### Interactive Tabs
+- **Music**: Playback controls, seek bar, album art, volume slider, and optional synced lyrics.
+- **Universal Search**: Instant search across installed apps, recent items, local files, settings, and web search.
+- **AI Launcher**: One-click access to ChatGPT, Claude, Gemini, and Perplexity.
+- **Calendar & Reminders**: Interactive month view, natural-language reminders (e.g. `"call mum 6pm"`, `"tea in 5 min"`), and `.ics` calendar feed alerts.
+- **Notes**: Always-available quick scratchpad that saves automatically.
+- **File Shelf**: Drag and drop files onto the notch to **Keep on Shelf** (Copy/Move), **Convert**, or **Send to Phone**.
+- **Widgets**: Live local weather, disk drive usage, and a quick countdown timer.
+- **Calls & Quick Dial**: Recent incoming, outgoing, and missed calls with instant dial-back and live **Answer / Hang Up** call banners.
+- **Tools**: Region or fullscreen screenshots and a built-in media/document converter (images, audio, video, PDF, Office docs).
+- **Task Manager**: Live CPU & RAM overview with top processes and one-click task termination.
+- **Screen Time**: Daily and 7-day foreground application usage breakdown.
+- **Clipboard**: Searchable clipboard history with pinning and quick copy-back.
+- **Notifications**: Live notification feed with transient popups and quick dismiss.
+- **Quick Controls**: Volume, brightness, Wi-Fi networks, Bluetooth devices, mic mute, Night Light, and Do Not Disturb.
+- **Phone Link / KDE Connect**: Live battery & alerts, ring phone, share text/SMS, clipboard sharing, browse files, and phone screen preview.
+
+### Optional Glass Dock & AI Agent Prompts
+- **Glass Dock**: Enable a matching floating or edge-anchored app dock (Top, Bottom, Left, or Right) with drag-and-drop file opening and an optional clock.
+- **AI Agent Confirmations**: Route permission prompts from coding agents (**Claude Code**, **Cursor**, **Gemini CLI**, **Codex**, and IDE notifications) straight into the notch for fast **Allow / Deny** decisions.
+
+---
+
+## Getting Started
+
+### Linux
+Install runtime dependencies (example for Arch Linux):
 
 ```bash
 sudo pacman -S rust gtk4 gtk4-layer-shell playerctl wl-clipboard brightnessctl spectacle imagemagick ffmpeg poppler
-# Optional for KDE Connect & live phone screen mirror:
+# Optional (phone integration & screen mirror):
 sudo pacman -S kdeconnect scrcpy android-tools
 ```
 
-## Build, AppImage & Run
+Build and run from source, or package a portable AppImage:
 
 ```bash
-cargo test
 cargo build --release
 ./target/release/dynamic-perch
 
-# Or build a universal Linux AppImage:
+# Or build a Linux AppImage:
 ./scripts/build-appimage.sh
 ./dist/DynamicPerch-x86_64.AppImage
 ```
 
-## Configuration
+### Windows
+Build the Windows native binary:
 
-Config is stored at `~/.config/dynamic-perch/config.toml`. Right-click the notch for **Settings**, **Pause / Resume Notch**, **Reload Config**, or **Quit Dynamic Perch**.
+```bash
+cargo build --release -p dynamic-perch-win
+```
+
+### Android Companion
+Open the `android/` project in Android Studio (Android 8.0 / API 26+) to build and install the companion app, then connect using your PC's LAN IP, port (`47470`), and the pairing token from your PC's settings/configuration.
+
+---
+
+## Settings & Customization
+
+Right-click the notch or dock at any time to open **Settings**, **Pause / Resume Notch**, or **Quit**. Preferences are saved automatically in your user config directory (`~/.config/dynamic-perch/config.toml` on Linux).
 
 ## License
 
-MIT
+[MIT](LICENSE)

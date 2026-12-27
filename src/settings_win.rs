@@ -307,7 +307,16 @@ pub fn open_settings_window(app: &gtk4::Application, initial: Config, tx: EventS
     data_box.set_margin_all(16);
     let data_dir = kept::data_dir();
     let cfg_path = crate::config::config_path();
-    data_box.append(&gtk4::Label::new(Some(&format!("Dynamic Perch v{}", env!("CARGO_PKG_VERSION")))));
+    let logo_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+    let logo_bytes = gtk4::glib::Bytes::from_static(include_bytes!("../assets/logo/variants/dynamic-perch-app-icon-64.png"));
+    if let Ok(tex) = gtk4::gdk::Texture::from_bytes(&logo_bytes) {
+        let img = gtk4::Image::from_paintable(Some(&tex));
+        img.set_pixel_size(48);
+        logo_row.append(&img);
+    }
+    let ver_lbl = gtk4::Label::new(Some(&format!("Dynamic Perch v{}", env!("CARGO_PKG_VERSION"))));
+    logo_row.append(&ver_lbl);
+    data_box.append(&logo_row);
     data_box.append(&gtk4::Label::new(Some(&format!("Config: {}", cfg_path.display()))));
     data_box.append(&gtk4::Label::new(Some(&format!("Data folder: {}", data_dir.display()))));
     let open_data = gtk4::Button::with_label("Open Data Folder");

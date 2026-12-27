@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="title">
+  <title id="title">Dynamic Perch — Swift Perch Symbol</title>
+  <path fill="#0284C7" fill-rule="evenodd" d="M156 42 C175 42 189 53 195 66 L221 81 L196 95.4 A78 78 0 0 1 120 162 H46 L108 100 C123 85 130 42 156 42 Z M162 66 A11 11 0 1 0 162.1 66 Z"/>
+  <rect x="36" y="184" width="184" height="28" rx="14" fill="#0F172A"/>
+</svg>

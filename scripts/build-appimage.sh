@@ -42,14 +42,7 @@ Categories=Utility;System;
 Terminal=false
 EOF
 
-cat > "$APPDIR/dynamic-perch.svg" <<'EOF'
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <rect width="128" height="128" rx="28" fill="#160B0F"/>
-  <rect x="20" y="34" width="88" height="32" rx="16" fill="#2A141B" stroke="#E11D48" stroke-width="4"/>
-  <circle cx="42" cy="50" r="6" fill="#E11D48"/>
-  <rect x="58" y="45" width="36" height="10" rx="5" fill="#FAF5F7"/>
-</svg>
-EOF
+cp "$ROOT/assets/logo/variants/dynamic-perch-app-icon.svg" "$APPDIR/dynamic-perch.svg"
 cp "$APPDIR/dynamic-perch.svg" "$APPDIR/.DirIcon"
 
 APPIMAGETOOL="$TOOLS/appimagetool-x86_64.AppImage"

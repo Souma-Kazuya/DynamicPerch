@@ -124,22 +124,18 @@ export const Scene6Finale: React.FC = () => {
           transform: `scale(${interpolate(logoSpr, [0, 1], [0.92, 1])})`,
         }}
       >
-        {/* Official Dynamic Perch Emblem from AppDir/dynamic-perch.svg */}
+        {/* Official Dynamic Perch Swift Perch Emblem */}
         <div style={{ display: "flex", alignItems: "center", gap: 28, marginBottom: 24 }}>
-          <svg width="108" height="108" viewBox="0 0 128 128">
-            <rect width="128" height="128" rx="28" fill="#160B0F" stroke="rgba(255,255,255,0.18)" strokeWidth="2" />
-            <rect
-              x="20"
-              y="34"
-              width="88"
-              height="32"
-              rx="16"
-              fill="#2A141B"
-              stroke="#E11D48"
-              strokeWidth="4"
-            />
-            <circle cx="42" cy="50" r="6" fill="#E11D48" />
-            <rect x="58" y="45" width="36" height="10" rx="5" fill="#FAF5F7" />
+          <svg width="108" height="108" viewBox="0 0 256 256">
+            <rect width="256" height="256" rx="56" fill="#131722" stroke="rgba(255,255,255,0.18)" strokeWidth="4" />
+            <g transform="translate(128,122.88) scale(0.68) translate(-128,-128)">
+              <path
+                fill="#7CC6FF"
+                fillRule="evenodd"
+                d="M156 42 C175 42 189 53 195 66 L221 81 L196 95.4 A78 78 0 0 1 120 162 H46 L108 100 C123 85 130 42 156 42 Z M162 66 A11 11 0 1 0 162.1 66 Z"
+              />
+              <rect x="36" y="184" width="184" height="28" rx="14" fill="#F8FAFC" />
+            </g>
           </svg>
           <div>
             <div
