@@ -5,3 +5,4 @@
 **/*.rs.bk
 *.tmp
 .DS_Store
+promo-video/**/*.py
