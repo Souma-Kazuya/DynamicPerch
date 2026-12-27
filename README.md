@@ -16,9 +16,13 @@ Dynamic Perch sits unobtrusively at the top of your screen as a compact pill or 
 
 ## Demo
 
-<video src="docs/dynamic-perch-promo.mp4" controls playsinline width="100%"></video>
+<p align="center">
+  <img src="docs/dynamic-perch-demo.gif" width="100%" alt="Dynamic Perch Demo" />
+</p>
 
-[▶ Watch Demo Video (MP4)](docs/dynamic-perch-promo.mp4)
+<p align="center">
+  <a href="docs/dynamic-perch-promo.mp4">▶ Watch Full HD Video with Audio (1080p60 MP4)</a>
+</p>
 
 ---
 
