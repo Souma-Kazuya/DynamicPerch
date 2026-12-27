@@ -1,6 +1,6 @@
 [package]
 name = "dynamic-perch-win"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2024"
 description = "Dynamic Perch for Windows 10/11 — Native Win32/GDI+ Layered Dynamic Island"
 license = "MIT"
