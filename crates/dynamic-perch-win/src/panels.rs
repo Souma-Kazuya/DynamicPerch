@@ -1,6 +1,7 @@
 //! Windows panel collection: Music, Search, AI, Calendar+Reminders, Notes, Widgets,
 //! Recent Calls & Quick Dial, Tools, Task Manager, Clipboard, Notifications, Controls, Phone Bridge.
 
+#[cfg(not(windows))]
 use std::process::Command;
 use std::time::Instant;
 
@@ -496,7 +497,7 @@ impl WinPanelsState {
         } else {
             dl.text(
                 RectF::new(area.x, area.y + 44.0, area.w, 40.0),
-                "Open the Dynamic Perch Android app and enter this PC's LAN IP (port 47470) to pair calls, quick dial, notifications & clipboard.",
+                "Open the Dynamic Perch Android app, enter this PC's LAN IP (port 47470) and the pairing token from config.toml.",
                 TextStyle { size: 11.5, color: dl.theme.muted, ellipsis: false, ..Default::default() },
             );
         }
@@ -605,10 +606,13 @@ pub fn clean_dial_number(raw: &str) -> String {
 }
 
 pub fn open_url_in_browser(url: &str) {
+    if !dynamic_perch_core::config::is_safe_http_url(url) {
+        return;
+    }
     #[cfg(windows)]
-    let _ = Command::new("cmd").args(["/C", "start", "", url]).spawn();
+    crate::platform_win::shell_open_url(url.trim());
     #[cfg(not(windows))]
-    let _ = Command::new("xdg-open").arg(url).spawn();
+    let _ = Command::new("xdg-open").arg(url.trim()).spawn();
 }
 
 #[cfg(test)]

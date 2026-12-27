@@ -6,7 +6,8 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-pub use dynamic_perch_core::updater::{ReleaseInfo, find_expected_sha256, is_newer};
+pub use dynamic_perch_core::updater::{ReleaseInfo, find_expected_sha256, is_newer, is_trusted_release_url};
+use dynamic_perch_core::crypto::sha256_reader;
 
 use crate::events::{EventSender, PopupKind, WinAppEvent};
 
@@ -130,6 +131,16 @@ pub fn install_update(info: ReleaseInfo, tx: EventSender) {
             crate::panels::open_url_in_browser(&info.html_url);
             return;
         };
+        if !is_trusted_release_url(&url) {
+            tx.send(WinAppEvent::UpdateAvailable(info));
+            tx.send(WinAppEvent::StatusToast("Untrusted update download URL".into()));
+            return;
+        }
+        let Some(sums_url) = info.sums_url.clone().filter(|u| is_trusted_release_url(u)) else {
+            tx.send(WinAppEvent::UpdateAvailable(info));
+            tx.send(WinAppEvent::StatusToast("Update blocked: missing SHA256SUMS.txt".into()));
+            return;
+        };
         let Ok(current_exe) = std::env::current_exe() else {
             tx.send(WinAppEvent::UpdateAvailable(info));
             return;
@@ -160,15 +171,29 @@ pub fn install_update(info: ReleaseInfo, tx: EventSender) {
         }
         drop(file);
 
-        if let Some(sums_url) = &info.sums_url
-            && let Ok(sresp) = agent
-                .get(sums_url)
-                .set("User-Agent", concat!("DynamicPerch/", env!("CARGO_PKG_VERSION")))
-                .call()
-            && let Ok(sums_txt) = sresp.into_string()
-            && let Some(expected) = find_expected_sha256(&sums_txt, &info.asset_name)
-            && !verify_sha256_win(&staging, &expected)
-        {
+        let Ok(sresp) = agent
+            .get(&sums_url)
+            .set("User-Agent", concat!("DynamicPerch/", env!("CARGO_PKG_VERSION")))
+            .call()
+        else {
+            let _ = std::fs::remove_file(&staging);
+            tx.send(WinAppEvent::UpdateAvailable(info));
+            tx.send(WinAppEvent::StatusToast("Update blocked: failed to fetch checksums".into()));
+            return;
+        };
+        let Ok(sums_txt) = sresp.into_string() else {
+            let _ = std::fs::remove_file(&staging);
+            tx.send(WinAppEvent::UpdateAvailable(info));
+            tx.send(WinAppEvent::StatusToast("Update blocked: invalid checksum manifest".into()));
+            return;
+        };
+        let Some(expected) = find_expected_sha256(&sums_txt, &info.asset_name) else {
+            let _ = std::fs::remove_file(&staging);
+            tx.send(WinAppEvent::UpdateAvailable(info));
+            tx.send(WinAppEvent::StatusToast("Update blocked: asset missing from SHA256SUMS.txt".into()));
+            return;
+        };
+        if !verify_sha256_win(&staging, &expected) {
             let _ = std::fs::remove_file(&staging);
             tx.send(WinAppEvent::UpdateAvailable(info));
             tx.send(WinAppEvent::StatusToast("Update checksum mismatch!".into()));
@@ -183,17 +208,10 @@ pub fn install_update(info: ReleaseInfo, tx: EventSender) {
 }
 
 fn verify_sha256_win(path: &Path, expected_hex: &str) -> bool {
-    let ps_cmd = format!("(Get-FileHash -Algorithm SHA256 -LiteralPath '{}').Hash", path.display());
-    let Ok(out) = Command::new("powershell")
-        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_cmd])
-        .output()
-    else {
-        return true;
-    };
-    if !out.status.success() {
+    let Ok(mut file) = std::fs::File::open(path) else {
         return false;
-    }
-    String::from_utf8_lossy(&out.stdout).trim().to_ascii_lowercase() == expected_hex
+    };
+    sha256_reader(&mut file).is_ok_and(|got| got == expected_hex)
 }
 
 /// Waits for this process PID to exit so Windows unlocks the `.exe`, swaps the staged file, and relaunches.

@@ -653,7 +653,7 @@ impl Panel for KdeConnectPanel {
                         if let Ok(out) = Command::new("kdeconnect-cli").args(["-d", &id, "--get-mount-point"]).output() {
                             let mp = String::from_utf8_lossy(&out.stdout).trim().to_string();
                             if !mp.is_empty() {
-                                let _ = Command::new("xdg-open").arg(mp).spawn();
+                                crate::kept::open_local_path(std::path::Path::new(&mp));
                             }
                         }
                     });

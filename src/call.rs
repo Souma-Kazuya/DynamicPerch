@@ -27,6 +27,48 @@ pub enum CallSource {
     TelephonySignal,
     KdeNotification,
     Adb,
+    BluetoothHfp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HfpBusKind {
+    PipeWireSession,
+    OfonoSystem,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HfpCallState {
+    Incoming,
+    Waiting,
+    Active,
+    Dialing,
+    Alerting,
+    Held,
+    Disconnected,
+}
+
+impl HfpCallState {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "incoming" => Some(Self::Incoming),
+            "waiting" => Some(Self::Waiting),
+            "active" => Some(Self::Active),
+            "dialing" => Some(Self::Dialing),
+            "alerting" => Some(Self::Alerting),
+            "held" => Some(Self::Held),
+            "disconnected" => Some(Self::Disconnected),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HfpCallInfo {
+    pub call_path: String,
+    pub modem_path: String,
+    pub state: HfpCallState,
+    pub line_id: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +94,10 @@ pub struct CallInfo {
     pub notif_internal_id: Option<String>,
     /// Incoming notification ID retired upon PickUp so its removal does not end the Active call.
     pub retired_incoming_public_id: Option<String>,
+    /// Active Bluetooth HFP call object path (e.g. `/org/pipewire/Telephony/ag1/call1`).
+    pub hfp_call_path: Option<String>,
+    /// Which D-Bus owns `hfp_call_path` (`PipeWireSession` or `OfonoSystem`).
+    pub hfp_bus: Option<HfpBusKind>,
     pub pickup_action: Option<String>,
     pub hangup_action: Option<String>,
     pub source: CallSource,
@@ -135,6 +181,18 @@ pub enum CallSignal {
     },
     TickTimeoutCheck(Instant),
     LocalDismiss,
+    HfpCallState {
+        bus: HfpBusKind,
+        call_path: String,
+        device_id: String,
+        device_name: String,
+        state: HfpCallState,
+        caller_name: String,
+        number: String,
+    },
+    HfpCallRemoved {
+        call_path: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -237,6 +295,8 @@ impl CallTracker {
                             notif_public_id,
                             notif_internal_id,
                             retired_incoming_public_id: None,
+                            hfp_call_path: None,
+                            hfp_bus: None,
                             pickup_action: pickup,
                             hangup_action: hangup,
                             source,
@@ -298,6 +358,8 @@ impl CallTracker {
                                 notif_public_id,
                                 notif_internal_id,
                                 retired_incoming_public_id: None,
+                                hfp_call_path: None,
+                                hfp_bus: None,
                                 pickup_action: pickup,
                                 hangup_action: hangup,
                                 source,
@@ -346,6 +408,8 @@ impl CallTracker {
                             notif_public_id,
                             notif_internal_id,
                             retired_incoming_public_id: None,
+                            hfp_call_path: None,
+                            hfp_bus: None,
                             pickup_action: None,
                             hangup_action: hangup,
                             source,
@@ -379,6 +443,8 @@ impl CallTracker {
                                 notif_public_id,
                                 notif_internal_id,
                                 retired_incoming_public_id: None,
+                                hfp_call_path: None,
+                                hfp_bus: None,
                                 pickup_action: None,
                                 hangup_action: hangup,
                                 source,
@@ -517,6 +583,11 @@ impl CallTracker {
                         return CallTransition::None;
                     }
                     if reason == EndReason::NotificationRemoved {
+                        if cur.source == CallSource::BluetoothHfp || cur.hfp_call_path.is_some() {
+                            if notif_public_id.is_none() {
+                                return CallTransition::None;
+                            }
+                        }
                         let matches_notif = match (&cur.notif_public_id, &notif_public_id) {
                             (Some(cur_id), Some(ev_id)) => cur_id == ev_id,
                             (Some(_), None) => true,  // allNotificationsRemoved
@@ -559,6 +630,11 @@ impl CallTracker {
                         return CallTransition::None;
                     }
                     if reason == EndReason::NotificationRemoved {
+                        if cur.source == CallSource::BluetoothHfp || cur.hfp_call_path.is_some() {
+                            if notif_public_id.is_none() {
+                                return CallTransition::None;
+                            }
+                        }
                         let in_grace = cur.notif_public_id.is_none()
                             && cur.pickup_grace_until.is_some_and(|g| now < g);
                         match &notif_public_id {
@@ -780,6 +856,7 @@ impl CallTracker {
                 if let CallState::Incoming(cur) = &self.state {
                     if cur.notif_public_id.is_none()
                         && !cur.adb_tracked
+                        && cur.hfp_call_path.is_none()
                         && tick_now.saturating_duration_since(cur.started_at) >= INCOMING_TELEPHONY_TIMEOUT
                     {
                         self.state = CallState::Idle;
@@ -807,6 +884,258 @@ impl CallTracker {
                         toast: None,
                         reconcile_now: false,
                     }
+                }
+            }
+
+            CallSignal::HfpCallState {
+                bus,
+                call_path,
+                device_id,
+                device_name,
+                state,
+                caller_name,
+                number,
+            } => self.apply_hfp_state(
+                bus,
+                call_path,
+                device_id,
+                device_name,
+                state,
+                caller_name,
+                number,
+                now,
+            ),
+
+            CallSignal::HfpCallRemoved { call_path } => {
+                let matches = self
+                    .state
+                    .info()
+                    .and_then(|i| i.hfp_call_path.as_deref())
+                    .is_some_and(|p| p == call_path);
+                if matches {
+                    self.state = CallState::Idle;
+                    CallTransition::Updated {
+                        entered_incoming: false,
+                        entered_active: false,
+                        cleared: true,
+                        toast: None,
+                        reconcile_now: false,
+                    }
+                } else {
+                    CallTransition::None
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_hfp_state(
+        &mut self,
+        bus: HfpBusKind,
+        call_path: String,
+        device_id: String,
+        device_name: String,
+        state: HfpCallState,
+        caller_name: String,
+        number: String,
+        now: Instant,
+    ) -> CallTransition {
+        match state {
+            HfpCallState::Incoming | HfpCallState::Waiting => {
+                match &mut self.state {
+                    CallState::Idle => {
+                        self.next_seq += 1;
+                        self.state = CallState::Incoming(CallInfo {
+                            seq: self.next_seq,
+                            device_id: device_id.clone(),
+                            device_name: resolve_device_name(&device_name, &device_id),
+                            caller_name: resolve_caller_name(&caller_name, &number),
+                            number: number.trim().to_string(),
+                            notif_public_id: None,
+                            notif_internal_id: None,
+                            retired_incoming_public_id: None,
+                            hfp_call_path: Some(call_path),
+                            hfp_bus: Some(bus),
+                            pickup_action: Some("Answer".into()),
+                            hangup_action: Some("Hangup".into()),
+                            source: CallSource::BluetoothHfp,
+                            adb_tracked: false,
+                            started_at: now,
+                            connected_at: None,
+                            pickup_grace_until: None,
+                            pending_action: None,
+                            last_error: None,
+                        });
+                        CallTransition::Updated {
+                            entered_incoming: true,
+                            entered_active: false,
+                            cleared: false,
+                            toast: None,
+                            reconcile_now: false,
+                        }
+                    }
+                    CallState::Incoming(cur) => {
+                        let same_hfp = cur.hfp_call_path.as_deref() == Some(call_path.as_str());
+                        let can_attach = cur.hfp_call_path.is_none()
+                            && (devices_match(&cur.device_id, &device_id)
+                                || (!number.trim().is_empty() && cur.number == number.trim()));
+                        if same_hfp || can_attach {
+                            let mut changed = false;
+                            if cur.hfp_call_path.as_deref() != Some(call_path.as_str()) {
+                                cur.hfp_call_path = Some(call_path);
+                                changed = true;
+                            }
+                            if cur.hfp_bus != Some(bus) {
+                                cur.hfp_bus = Some(bus);
+                                changed = true;
+                            }
+                            if !device_name.trim().is_empty()
+                                && (cur.device_name.is_empty() || cur.device_name == cur.device_id)
+                            {
+                                cur.device_name = device_name.trim().to_string();
+                                changed = true;
+                            }
+                            if merge_caller_and_number(cur, &caller_name, &number) {
+                                changed = true;
+                            }
+                            if changed {
+                                CallTransition::Updated {
+                                    entered_incoming: false,
+                                    entered_active: false,
+                                    cleared: false,
+                                    toast: None,
+                                    reconcile_now: false,
+                                }
+                            } else {
+                                CallTransition::None
+                            }
+                        } else {
+                            CallTransition::None
+                        }
+                    }
+                    CallState::Active(_) => CallTransition::None,
+                }
+            }
+            HfpCallState::Active | HfpCallState::Dialing | HfpCallState::Alerting | HfpCallState::Held => {
+                match std::mem::replace(&mut self.state, CallState::Idle) {
+                    CallState::Idle => {
+                        self.next_seq += 1;
+                        self.state = CallState::Active(CallInfo {
+                            seq: self.next_seq,
+                            device_id: device_id.clone(),
+                            device_name: resolve_device_name(&device_name, &device_id),
+                            caller_name: resolve_caller_name(&caller_name, &number),
+                            number: number.trim().to_string(),
+                            notif_public_id: None,
+                            notif_internal_id: None,
+                            retired_incoming_public_id: None,
+                            hfp_call_path: Some(call_path),
+                            hfp_bus: Some(bus),
+                            pickup_action: None,
+                            hangup_action: Some("Hangup".into()),
+                            source: CallSource::BluetoothHfp,
+                            adb_tracked: false,
+                            started_at: now,
+                            connected_at: Some(now),
+                            pickup_grace_until: None,
+                            pending_action: None,
+                            last_error: None,
+                        });
+                        CallTransition::Updated {
+                            entered_incoming: false,
+                            entered_active: true,
+                            cleared: false,
+                            toast: None,
+                            reconcile_now: false,
+                        }
+                    }
+                    CallState::Incoming(mut cur) => {
+                        let same_hfp = cur.hfp_call_path.as_deref() == Some(call_path.as_str());
+                        let can_attach = cur.hfp_call_path.is_none()
+                            && (devices_match(&cur.device_id, &device_id)
+                                || (!number.trim().is_empty() && cur.number == number.trim()));
+                        if same_hfp || can_attach {
+                            cur.hfp_call_path = Some(call_path);
+                            cur.hfp_bus = Some(bus);
+                            if !device_name.trim().is_empty()
+                                && (cur.device_name.is_empty() || cur.device_name == cur.device_id)
+                            {
+                                cur.device_name = device_name.trim().to_string();
+                            }
+                            merge_caller_and_number(&mut cur, &caller_name, &number);
+                            cur.connected_at.get_or_insert(now);
+                            cur.pickup_grace_until = Some(now + POST_PICKUP_GRACE);
+                            cur.pending_action = None;
+                            cur.last_error = None;
+                            cur.pickup_action = None;
+                            cur.hangup_action = Some("Hangup".into());
+                            self.state = CallState::Active(cur);
+                            CallTransition::Updated {
+                                entered_incoming: false,
+                                entered_active: true,
+                                cleared: false,
+                                toast: None,
+                                reconcile_now: false,
+                            }
+                        } else {
+                            self.state = CallState::Incoming(cur);
+                            CallTransition::None
+                        }
+                    }
+                    CallState::Active(mut cur) => {
+                        let same_hfp = cur.hfp_call_path.as_deref() == Some(call_path.as_str());
+                        let can_attach = cur.hfp_call_path.is_none()
+                            && (devices_match(&cur.device_id, &device_id)
+                                || (!number.trim().is_empty() && cur.number == number.trim()));
+                        if same_hfp || can_attach {
+                            let mut changed = false;
+                            if cur.hfp_call_path.as_deref() != Some(call_path.as_str()) {
+                                cur.hfp_call_path = Some(call_path);
+                                changed = true;
+                            }
+                            if cur.hfp_bus != Some(bus) {
+                                cur.hfp_bus = Some(bus);
+                                changed = true;
+                            }
+                            if merge_caller_and_number(&mut cur, &caller_name, &number) {
+                                changed = true;
+                            }
+                            self.state = CallState::Active(cur);
+                            if changed {
+                                CallTransition::Updated {
+                                    entered_incoming: false,
+                                    entered_active: false,
+                                    cleared: false,
+                                    toast: None,
+                                    reconcile_now: false,
+                                }
+                            } else {
+                                CallTransition::None
+                            }
+                        } else {
+                            self.state = CallState::Active(cur);
+                            CallTransition::None
+                        }
+                    }
+                }
+            }
+            HfpCallState::Disconnected => {
+                let matches = self
+                    .state
+                    .info()
+                    .and_then(|i| i.hfp_call_path.as_deref())
+                    .is_some_and(|p| p == call_path);
+                if matches {
+                    self.state = CallState::Idle;
+                    CallTransition::Updated {
+                        entered_incoming: false,
+                        entered_active: false,
+                        cleared: true,
+                        toast: None,
+                        reconcile_now: false,
+                    }
+                } else {
+                    CallTransition::None
                 }
             }
         }
@@ -866,10 +1195,36 @@ fn merge_caller_and_number(cur: &mut CallInfo, contact_name: &str, number: &str)
 // Action-Label Matching & Call Notification Classification
 // ============================================================================
 
+fn is_explicit_call_pickup_label(label: &str) -> bool {
+    let low = label.trim().to_lowercase();
+    if low.contains("decline") || low.contains("reject") {
+        return false;
+    }
+    matches!(
+        low.as_str(),
+        "answer" | "pick up" | "pickup" | "answer call" | "accept call" | "take call"
+    ) || low.contains("answer")
+        || low.contains("pick up")
+        || low.contains("pickup")
+        || low.contains("accept call")
+        || low.contains("take call")
+}
+
+fn is_explicit_call_hangup_label(label: &str) -> bool {
+    let low = label.trim().to_lowercase();
+    matches!(
+        low.as_str(),
+        "decline" | "reject" | "hang up" | "hangup" | "end call"
+    ) || low.contains("decline")
+        || low.contains("reject")
+        || low.contains("hang up")
+        || low.contains("hangup")
+        || low.contains("end call")
+}
+
 pub fn match_pickup_action(actions: &[String]) -> Option<String> {
     const EXACT_OR_PREFIX: &[&str] = &[
         "answer",
-        "accept",
         "pick up",
         "pickup",
         "answer call",
@@ -883,9 +1238,14 @@ pub fn match_pickup_action(actions: &[String]) -> Option<String> {
         }
     }
     for a in actions {
-        let low = a.trim().to_lowercase();
-        if low.contains("answer") || low.contains("pick up") || low.contains("pickup") || low.contains("accept") {
-            if !low.contains("decline") && !low.contains("reject") {
+        if is_explicit_call_pickup_label(a) {
+            return Some(a.clone());
+        }
+    }
+    // Generic "Accept" is only treated as call pickup when paired with an explicit call decline/hangup action.
+    if actions.iter().any(|a| is_explicit_call_hangup_label(a)) {
+        for a in actions {
+            if a.trim().eq_ignore_ascii_case("accept") {
                 return Some(a.clone());
             }
         }
@@ -945,11 +1305,18 @@ pub fn classify_call_notification(
         return Some(CallNotifKind::Missed);
     }
 
-    let has_pickup = match_pickup_action(actions).is_some();
-    let has_hangup = match_hangup_action(actions).is_some();
+    if combined.contains("voicemail") {
+        return None;
+    }
+
     let is_dialer_app = dialer_apps
         .iter()
         .any(|d| !d.is_empty() && app_name.to_lowercase().contains(&d.to_lowercase()));
+    let has_explicit_pickup = actions.iter().any(|a| is_explicit_call_pickup_label(a));
+    let has_explicit_hangup = actions.iter().any(|a| is_explicit_call_hangup_label(a));
+    let has_generic_accept = actions.iter().any(|a| a.trim().eq_ignore_ascii_case("accept"));
+    let has_pickup =
+        has_explicit_pickup || (has_generic_accept && (is_dialer_app || has_explicit_hangup));
 
     if has_pickup {
         return Some(CallNotifKind::Incoming);
@@ -958,7 +1325,6 @@ pub fn classify_call_notification(
     if combined.contains("incoming call")
         || combined.contains("incoming voice call")
         || combined.contains("incoming video call")
-        || combined.contains("is calling")
     {
         return Some(CallNotifKind::Incoming);
     }
@@ -967,23 +1333,30 @@ pub fn classify_call_notification(
         || combined.contains("active call")
         || combined.contains("call in progress")
         || combined.contains("tap to return to call")
-        || combined.contains("in call")
     {
         return Some(CallNotifKind::Ongoing);
     }
 
-    if combined.contains("voicemail") {
-        return None;
-    }
-
-    if is_dialer_app && has_hangup {
+    if is_dialer_app && (has_explicit_hangup || match_hangup_action(actions).is_some()) {
         if combined.contains("ringing") || combined.contains("incoming") {
             return Some(CallNotifKind::Incoming);
         }
         return Some(CallNotifKind::Ongoing);
     }
 
-    if is_dialer_app && (combined.contains("dialing") || combined.contains("calling")) {
+    if is_dialer_app
+        && (combined.contains("dialing")
+            || combined.contains("calling")
+            || combined.contains("in call"))
+    {
+        return Some(CallNotifKind::Ongoing);
+    }
+
+    let has_end_call_verb = actions.iter().any(|a| {
+        let low = a.trim().to_lowercase();
+        low.contains("hang up") || low.contains("hangup") || low.contains("end call")
+    });
+    if has_end_call_verb {
         return Some(CallNotifKind::Ongoing);
     }
 
@@ -1703,6 +2076,632 @@ pub fn parse_adb_telephony_state(out: &str) -> Option<AdbCallSnapshot> {
 }
 
 // ============================================================================
+// Pure Parsers: Bluetooth HFP (org.pipewire.Telephony / org.ofono)
+// ============================================================================
+
+pub fn parse_hfp_get_modems(out: &str) -> Vec<String> {
+    split_gvariant_object_entries(out)
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect()
+}
+
+pub fn parse_hfp_managed_objects(out: &str) -> (HashMap<String, String>, Vec<HfpCallInfo>) {
+    let mut modem_addresses = HashMap::new();
+    let mut calls = Vec::new();
+    for (obj_path, block) in split_gvariant_object_entries(out) {
+        if let Some(ag_block) = find_gvariant_dict_subblock(&block, "org.pipewire.Telephony.AudioGateway1") {
+            let map = parse_gvariant_dict(ag_block);
+            if let Some(addr) = map.get("Address").filter(|s| !s.is_empty()) {
+                modem_addresses.insert(obj_path.clone(), addr.clone());
+            }
+        }
+        let call_block = find_gvariant_dict_subblock(&block, "org.pipewire.Telephony.Call1")
+            .or_else(|| find_gvariant_dict_subblock(&block, "org.ofono.VoiceCall"));
+        if let Some(cb) = call_block {
+            if let Some(info) = build_hfp_call_from_dict(&obj_path, modem_parent_path(&obj_path), cb) {
+                calls.push(info);
+            }
+        }
+    }
+    (modem_addresses, calls)
+}
+
+pub fn parse_hfp_get_calls(modem_path: &str, out: &str) -> Vec<HfpCallInfo> {
+    let mut calls = Vec::new();
+    for (call_path, block) in split_gvariant_object_entries(out) {
+        if let Some(info) = build_hfp_call_from_dict(&call_path, modem_path, &block) {
+            calls.push(info);
+        }
+    }
+    calls
+}
+
+fn modem_parent_path(call_path: &str) -> &str {
+    call_path.rsplit_once('/').map(|(p, _)| p).unwrap_or("")
+}
+
+fn build_hfp_call_from_dict(call_path: &str, modem_path: &str, dict_text: &str) -> Option<HfpCallInfo> {
+    let map = parse_gvariant_dict(dict_text);
+    let state = map.get("State").and_then(|s| HfpCallState::parse(s))?;
+    let line_id = map
+        .get("LineIdentification")
+        .filter(|s| !s.is_empty())
+        .or_else(|| map.get("IncomingLine").filter(|s| !s.is_empty()))
+        .cloned()
+        .unwrap_or_default();
+    let name = map.get("Name").cloned().unwrap_or_default();
+    Some(HfpCallInfo {
+        call_path: call_path.to_string(),
+        modem_path: modem_path.to_string(),
+        state,
+        line_id,
+        name,
+    })
+}
+
+fn split_gvariant_object_entries(input: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let bytes = input.as_bytes();
+    let needle = b"objectpath ";
+    let mut idx = 0;
+    while idx + needle.len() < bytes.len() {
+        let Some(rel) = input[idx..].find("objectpath ") else {
+            break;
+        };
+        let pos = idx + rel + "objectpath ".len();
+        let rest = &input[pos..];
+        let mut chars = rest.char_indices().peekable();
+        while let Some(&(_, c)) = chars.peek() {
+            if c.is_whitespace() {
+                chars.next();
+            } else {
+                break;
+            }
+        }
+        let Some((_, quote)) = chars.next() else {
+            break;
+        };
+        if quote != '\'' && quote != '"' {
+            idx = pos;
+            continue;
+        }
+        let Some(path) = parse_quoted_gvariant_string(quote, &mut chars) else {
+            break;
+        };
+        let after_path_offset = chars.peek().map(|&(i, _)| i).unwrap_or(rest.len());
+        let after_path = &rest[after_path_offset..];
+        if let Some(brace_start) = after_path.find('{') {
+            if let Some(block) = extract_balanced_braces(&after_path[brace_start..]) {
+                let advance = pos + after_path_offset + brace_start + block.len();
+                out.push((path, block.to_string()));
+                idx = advance;
+                continue;
+            }
+        }
+        idx = pos + after_path_offset;
+    }
+    out
+}
+
+fn find_gvariant_dict_subblock<'a>(block: &'a str, key: &str) -> Option<&'a str> {
+    let single = format!("'{key}'");
+    let double = format!("\"{key}\"");
+    let pos = block.find(&single).or_else(|| block.find(&double))?;
+    let after = &block[pos + key.len() + 2..];
+    let brace_pos = after.find('{')?;
+    extract_balanced_braces(&after[brace_pos..])
+}
+
+fn extract_balanced_braces(s: &str) -> Option<&str> {
+    let mut depth = 0usize;
+    let mut in_quote: Option<char> = None;
+    let mut escaped = false;
+    for (i, ch) in s.char_indices() {
+        if let Some(q) = in_quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                in_quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '\'' | '"' => in_quote = Some(ch),
+            '{' => depth += 1,
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(&s[..=i]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HfpMonitorEvent {
+    CallUpdated {
+        call_path: String,
+        modem_path: String,
+        state: Option<HfpCallState>,
+        line_id: String,
+        name: String,
+    },
+    CallRemoved {
+        call_path: String,
+    },
+    ModemAddress {
+        modem_path: String,
+        address: String,
+    },
+    ServiceOwnerAppeared,
+}
+
+#[derive(Debug, Clone, Default)]
+struct HfpDictAccum {
+    pending_key: Option<String>,
+    expecting_variant: bool,
+    props: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone)]
+enum HfpParserMode {
+    Idle,
+    CallAdded {
+        modem_path: String,
+        call_path: Option<String>,
+        array_depth: usize,
+        dict: HfpDictAccum,
+    },
+    CallRemoved {
+        expecting_path: bool,
+    },
+    InterfacesAdded {
+        obj_path: Option<String>,
+        array_depth: usize,
+        current_iface: String,
+        dict: HfpDictAccum,
+        ag_address: Option<String>,
+        call_props: Option<HashMap<String, String>>,
+    },
+    InterfacesRemoved {
+        obj_path: Option<String>,
+        array_depth: usize,
+        removed_call_iface: bool,
+    },
+    PropertiesChanged {
+        call_path: String,
+        iface: Option<String>,
+        array_depth: usize,
+        saw_array: bool,
+        dict: HfpDictAccum,
+    },
+    OfonoPropertyChanged {
+        call_path: String,
+        prop: Option<String>,
+    },
+    NameOwnerChanged {
+        strings: Vec<String>,
+    },
+}
+
+pub struct HfpDbusParser {
+    mode: HfpParserMode,
+    pending_string: Option<String>,
+}
+
+impl Default for HfpDbusParser {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl HfpDbusParser {
+    pub fn new() -> Self {
+        Self {
+            mode: HfpParserMode::Idle,
+            pending_string: None,
+        }
+    }
+
+    pub fn feed_line(&mut self, line: &str) -> Option<HfpMonitorEvent> {
+        let trimmed = line.trim();
+
+        if let Some(mut buf) = self.pending_string.take() {
+            buf.push('\n');
+            if let Some(closed) = extract_quoted_tail(trimmed) {
+                buf.push_str(&closed);
+                return self.handle_string(unescape_dbus_string(&buf), false);
+            } else {
+                buf.push_str(trimmed);
+                self.pending_string = Some(buf);
+                return None;
+            }
+        }
+
+        if is_dbus_header_line(trimmed) {
+            self.mode = HfpParserMode::Idle;
+            return self.handle_header(trimmed);
+        }
+
+        if matches!(self.mode, HfpParserMode::Idle) {
+            return None;
+        }
+
+        if let Some(obj_path) = parse_dbus_object_path_line(trimmed) {
+            return self.handle_object_path(obj_path);
+        }
+
+        if let Some((is_variant, rest)) = strip_dbus_string_prefix(trimmed) {
+            if let Some(inner) = extract_quoted_tail(rest) {
+                return self.handle_string(unescape_dbus_string(&inner), is_variant);
+            } else {
+                self.pending_string = Some(rest.to_string());
+                return None;
+            }
+        }
+
+        match &mut self.mode {
+            HfpParserMode::CallAdded {
+                modem_path,
+                call_path,
+                array_depth,
+                dict,
+            } => {
+                if trimmed == "array [" {
+                    *array_depth += 1;
+                } else if trimmed == "array []" || trimmed == "array [ ]" {
+                    if *array_depth == 0 {
+                        let cp = call_path.take();
+                        let mp = modem_path.clone();
+                        let props = std::mem::take(&mut dict.props);
+                        self.mode = HfpParserMode::Idle;
+                        return cp.map(|p| hfp_event_from_props(p, mp, props));
+                    }
+                } else if trimmed == "]" && *array_depth > 0 {
+                    *array_depth -= 1;
+                    if *array_depth == 0 {
+                        let cp = call_path.take();
+                        let mp = modem_path.clone();
+                        let props = std::mem::take(&mut dict.props);
+                        self.mode = HfpParserMode::Idle;
+                        return cp.map(|p| hfp_event_from_props(p, mp, props));
+                    }
+                } else if trimmed.starts_with("variant") {
+                    dict.expecting_variant = true;
+                }
+            }
+            HfpParserMode::InterfacesAdded {
+                obj_path,
+                array_depth,
+                current_iface,
+                dict,
+                ag_address,
+                call_props,
+            } => {
+                if trimmed == "array [" {
+                    *array_depth += 1;
+                } else if trimmed == "array []" || trimmed == "array [ ]" {
+                    if *array_depth == 0 {
+                        let op = obj_path.take();
+                        let addr = ag_address.take();
+                        let cp = call_props.take();
+                        self.mode = HfpParserMode::Idle;
+                        return finish_interfaces_added(op, addr, cp);
+                    }
+                } else if trimmed == "]" && *array_depth > 0 {
+                    *array_depth -= 1;
+                    if *array_depth == 1 {
+                        let props = std::mem::take(&mut dict.props);
+                        if current_iface == "org.pipewire.Telephony.AudioGateway1" {
+                            if let Some(a) = props.get("Address").filter(|s| !s.is_empty()) {
+                                *ag_address = Some(a.clone());
+                            }
+                        } else if current_iface == "org.pipewire.Telephony.Call1"
+                            || current_iface == "org.ofono.VoiceCall"
+                        {
+                            *call_props = Some(props);
+                        }
+                        current_iface.clear();
+                        dict.pending_key = None;
+                        dict.expecting_variant = false;
+                    } else if *array_depth == 0 {
+                        let op = obj_path.take();
+                        let addr = ag_address.take();
+                        let cp = call_props.take();
+                        self.mode = HfpParserMode::Idle;
+                        return finish_interfaces_added(op, addr, cp);
+                    }
+                } else if trimmed.starts_with("variant") {
+                    dict.expecting_variant = true;
+                }
+            }
+            HfpParserMode::InterfacesRemoved {
+                obj_path,
+                array_depth,
+                removed_call_iface,
+            } => {
+                if trimmed == "array [" {
+                    *array_depth += 1;
+                } else if trimmed == "]" && *array_depth > 0 {
+                    *array_depth -= 1;
+                    if *array_depth == 0 {
+                        let res = if *removed_call_iface {
+                            obj_path.take().map(|p| HfpMonitorEvent::CallRemoved { call_path: p })
+                        } else {
+                            None
+                        };
+                        self.mode = HfpParserMode::Idle;
+                        return res;
+                    }
+                }
+            }
+            HfpParserMode::PropertiesChanged {
+                call_path,
+                iface: _,
+                array_depth,
+                saw_array,
+                dict,
+            } => {
+                if trimmed == "array [" {
+                    *array_depth += 1;
+                    *saw_array = true;
+                } else if (trimmed == "array []" || trimmed == "array [ ]") && !*saw_array {
+                    self.mode = HfpParserMode::Idle;
+                } else if trimmed == "]" && *array_depth > 0 {
+                    *array_depth -= 1;
+                    if *array_depth == 0 {
+                        let cp = call_path.clone();
+                        let props = std::mem::take(&mut dict.props);
+                        self.mode = HfpParserMode::Idle;
+                        if !props.is_empty() {
+                            return Some(hfp_event_from_props(cp.clone(), modem_parent_path(&cp).to_string(), props));
+                        }
+                    }
+                } else if trimmed.starts_with("variant") {
+                    dict.expecting_variant = true;
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn handle_header(&mut self, line: &str) -> Option<HfpMonitorEvent> {
+        if !line.starts_with("signal ") {
+            return None;
+        }
+        let path = extract_header_field(line, "path=")?;
+        let interface = extract_header_field(line, "interface=")?;
+        let member = extract_header_field(line, "member=")?;
+
+        match (interface.as_str(), member.as_str()) {
+            ("org.ofono.VoiceCallManager", "CallAdded") => {
+                self.mode = HfpParserMode::CallAdded {
+                    modem_path: path,
+                    call_path: None,
+                    array_depth: 0,
+                    dict: HfpDictAccum::default(),
+                };
+            }
+            ("org.ofono.VoiceCallManager", "CallRemoved") => {
+                self.mode = HfpParserMode::CallRemoved {
+                    expecting_path: true,
+                };
+            }
+            ("org.freedesktop.DBus.ObjectManager", "InterfacesAdded") => {
+                self.mode = HfpParserMode::InterfacesAdded {
+                    obj_path: None,
+                    array_depth: 0,
+                    current_iface: String::new(),
+                    dict: HfpDictAccum::default(),
+                    ag_address: None,
+                    call_props: None,
+                };
+            }
+            ("org.freedesktop.DBus.ObjectManager", "InterfacesRemoved") => {
+                self.mode = HfpParserMode::InterfacesRemoved {
+                    obj_path: None,
+                    array_depth: 0,
+                    removed_call_iface: false,
+                };
+            }
+            ("org.freedesktop.DBus.Properties", "PropertiesChanged") => {
+                self.mode = HfpParserMode::PropertiesChanged {
+                    call_path: path,
+                    iface: None,
+                    array_depth: 0,
+                    saw_array: false,
+                    dict: HfpDictAccum::default(),
+                };
+            }
+            ("org.ofono.VoiceCall", "PropertyChanged") => {
+                self.mode = HfpParserMode::OfonoPropertyChanged {
+                    call_path: path,
+                    prop: None,
+                };
+            }
+            ("org.freedesktop.DBus", "NameOwnerChanged") => {
+                self.mode = HfpParserMode::NameOwnerChanged {
+                    strings: Vec::with_capacity(3),
+                };
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn handle_object_path(&mut self, obj_path: String) -> Option<HfpMonitorEvent> {
+        match &mut self.mode {
+            HfpParserMode::CallAdded { call_path, .. } if call_path.is_none() => {
+                *call_path = Some(obj_path);
+            }
+            HfpParserMode::CallRemoved { expecting_path } if *expecting_path => {
+                self.mode = HfpParserMode::Idle;
+                return Some(HfpMonitorEvent::CallRemoved {
+                    call_path: obj_path,
+                });
+            }
+            HfpParserMode::InterfacesAdded { obj_path: slot, .. } if slot.is_none() => {
+                *slot = Some(obj_path);
+            }
+            HfpParserMode::InterfacesRemoved { obj_path: slot, .. } if slot.is_none() => {
+                *slot = Some(obj_path);
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn handle_string(&mut self, value: String, inline_variant: bool) -> Option<HfpMonitorEvent> {
+        match &mut self.mode {
+            HfpParserMode::CallAdded { dict, array_depth, .. } if *array_depth > 0 => {
+                feed_hfp_dict_string(dict, value, inline_variant);
+            }
+            HfpParserMode::InterfacesAdded {
+                array_depth,
+                current_iface,
+                dict,
+                ..
+            } => {
+                if *array_depth == 1 && current_iface.is_empty() {
+                    *current_iface = value;
+                } else if *array_depth >= 2 {
+                    feed_hfp_dict_string(dict, value, inline_variant);
+                }
+            }
+            HfpParserMode::InterfacesRemoved {
+                removed_call_iface,
+                array_depth,
+                ..
+            } if *array_depth > 0 => {
+                if value == "org.pipewire.Telephony.Call1" || value == "org.ofono.VoiceCall" {
+                    *removed_call_iface = true;
+                }
+            }
+            HfpParserMode::PropertiesChanged {
+                iface,
+                array_depth,
+                dict,
+                ..
+            } => {
+                if iface.is_none() {
+                    let valid = value == "org.pipewire.Telephony.Call1"
+                        || value == "org.ofono.VoiceCall";
+                    if !valid {
+                        self.mode = HfpParserMode::Idle;
+                        return None;
+                    }
+                    *iface = Some(value);
+                } else if *array_depth > 0 {
+                    feed_hfp_dict_string(dict, value, inline_variant);
+                }
+            }
+            HfpParserMode::OfonoPropertyChanged { call_path, prop } => {
+                if prop.is_none() {
+                    *prop = Some(value);
+                } else {
+                    let key = prop.take().unwrap_or_default();
+                    let cp = call_path.clone();
+                    self.mode = HfpParserMode::Idle;
+                    let mut props = HashMap::new();
+                    props.insert(key, value);
+                    return Some(hfp_event_from_props(cp.clone(), modem_parent_path(&cp).to_string(), props));
+                }
+            }
+            HfpParserMode::NameOwnerChanged { strings } => {
+                strings.push(value);
+                if strings.len() >= 3 {
+                    let name = strings[0].clone();
+                    let new_owner = strings[2].clone();
+                    self.mode = HfpParserMode::Idle;
+                    if (name == "org.pipewire.Telephony" || name == "org.ofono")
+                        && !new_owner.is_empty()
+                    {
+                        return Some(HfpMonitorEvent::ServiceOwnerAppeared);
+                    }
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+}
+
+fn feed_hfp_dict_string(dict: &mut HfpDictAccum, value: String, inline_variant: bool) {
+    if dict.pending_key.is_none() && !inline_variant && !dict.expecting_variant {
+        dict.pending_key = Some(value);
+    } else if let Some(k) = dict.pending_key.take() {
+        dict.expecting_variant = false;
+        dict.props.insert(k, value);
+    }
+}
+
+fn parse_dbus_object_path_line(trimmed: &str) -> Option<String> {
+    let rest = trimmed.strip_prefix("object path \"")?;
+    extract_quoted_tail(rest).map(|s| unescape_dbus_string(&s))
+}
+
+fn strip_dbus_string_prefix(trimmed: &str) -> Option<(bool, &str)> {
+    if let Some(rest) = trimmed.strip_prefix("string \"") {
+        return Some((false, rest));
+    }
+    if let Some(after_var) = trimmed.strip_prefix("variant") {
+        let after_ws = after_var.trim_start();
+        if let Some(rest) = after_ws.strip_prefix("string \"") {
+            return Some((true, rest));
+        }
+    }
+    None
+}
+
+fn hfp_event_from_props(
+    call_path: String,
+    modem_path: String,
+    props: HashMap<String, String>,
+) -> HfpMonitorEvent {
+    let state = props.get("State").and_then(|s| HfpCallState::parse(s));
+    let line_id = props
+        .get("LineIdentification")
+        .filter(|s| !s.is_empty())
+        .or_else(|| props.get("IncomingLine").filter(|s| !s.is_empty()))
+        .cloned()
+        .unwrap_or_default();
+    let name = props.get("Name").cloned().unwrap_or_default();
+    HfpMonitorEvent::CallUpdated {
+        call_path,
+        modem_path,
+        state,
+        line_id,
+        name,
+    }
+}
+
+fn finish_interfaces_added(
+    obj_path: Option<String>,
+    ag_address: Option<String>,
+    call_props: Option<HashMap<String, String>>,
+) -> Option<HfpMonitorEvent> {
+    let path = obj_path?;
+    if let Some(props) = call_props {
+        return Some(hfp_event_from_props(
+            path.clone(),
+            modem_parent_path(&path).to_string(),
+            props,
+        ));
+    }
+    ag_address.map(|address| HfpMonitorEvent::ModemAddress {
+        modem_path: path,
+        address,
+    })
+}
+
+// ============================================================================
 // Unit Tests
 // ============================================================================
 
@@ -2195,6 +3194,75 @@ signal time=1700000006.000 sender=:1.45 -> destination=(null destination) serial
     }
 
     #[test]
+    fn rejects_linkedin_and_chat_notifications_as_calls() {
+        let dialers = vec!["Phone".into(), "Dialer".into(), "Google Phone".into()];
+        // LinkedIn invitation / message with "Accept" & "Ignore" actions must NEVER be a call.
+        assert_eq!(
+            classify_call_notification(
+                "LinkedIn",
+                "Jane Doe",
+                "Sent you an invitation to connect",
+                &["Accept".into(), "Ignore".into()],
+                &dialers,
+            ),
+            None
+        );
+        assert_eq!(
+            classify_call_notification(
+                "LinkedIn",
+                "New message from John",
+                "Hey, I am in call right now, is calling back ok?",
+                &["Reply".into(), "Mark as read".into()],
+                &dialers,
+            ),
+            None
+        );
+        // Arbitrary messaging notification mentioning "is calling" / "in call" without call actions.
+        assert_eq!(
+            classify_call_notification(
+                "Slack",
+                "#general",
+                "Bob is calling the deployment script",
+                &["Reply".into()],
+                &dialers,
+            ),
+            None
+        );
+        assert_eq!(
+            classify_call_notification(
+                "Messages",
+                "Mom",
+                "Are you in call? Call me when free",
+                &["Mark as read".into(), "Reply".into()],
+                &dialers,
+            ),
+            None
+        );
+        // Genuine VoIP incoming call with Answer/Decline still works.
+        assert_eq!(
+            classify_call_notification(
+                "WhatsApp",
+                "Alice",
+                "Incoming voice call",
+                &["Answer".into(), "Decline".into()],
+                &dialers,
+            ),
+            Some(CallNotifKind::Incoming)
+        );
+        // Bare "Accept" paired with explicit call "Decline" on a dialer app still works.
+        assert_eq!(
+            classify_call_notification(
+                "Phone",
+                "Alice",
+                "+15550101",
+                &["Accept".into(), "Decline".into()],
+                &dialers,
+            ),
+            Some(CallNotifKind::Incoming)
+        );
+    }
+
+    #[test]
     fn incoming_enrichment_external_active_and_timeout_guards() {
         let mut tracker = CallTracker::new();
         let t0 = Instant::now();
@@ -2600,5 +3668,188 @@ method call time=1700000001.000 sender=:1.45 -> destination=:1.10 serial=20 path
                 actions: Vec::new(),
             }]
         );
+    }
+
+    #[test]
+    fn parses_hfp_managed_objects_modems_and_calls() {
+        let modems_out = "([(objectpath '/org/pipewire/Telephony/ag1', {'Interfaces': <['org.ofono.VoiceCallManager']>})],)";
+        assert_eq!(
+            parse_hfp_get_modems(modems_out),
+            vec!["/org/pipewire/Telephony/ag1".to_string()]
+        );
+
+        let managed_out = "({objectpath '/org/pipewire/Telephony/ag1': {'org.pipewire.Telephony.AudioGateway1': {'Address': <'7C:F0:E5:F7:49:28'>, 'SpeakerVolume': <byte 0x0f>}, 'org.pipewire.Telephony.AudioGatewayTransport1': {'Codec': <byte 0x00>, 'State': <'idle'>}}, objectpath '/org/pipewire/Telephony/ag1/call1': {'org.pipewire.Telephony.Call1': {'LineIdentification': <'+15550101'>, 'Name': <'Alice'>, 'State': <'incoming'>, 'Multiparty': <false>}}},)";
+        let (addrs, calls) = parse_hfp_managed_objects(managed_out);
+        assert_eq!(
+            addrs.get("/org/pipewire/Telephony/ag1").map(String::as_str),
+            Some("7C:F0:E5:F7:49:28")
+        );
+        assert_eq!(
+            calls,
+            vec![HfpCallInfo {
+                call_path: "/org/pipewire/Telephony/ag1/call1".into(),
+                modem_path: "/org/pipewire/Telephony/ag1".into(),
+                state: HfpCallState::Incoming,
+                line_id: "+15550101".into(),
+                name: "Alice".into(),
+            }]
+        );
+
+        let get_calls_out = "([(objectpath '/org/pipewire/Telephony/ag1/call2', {'State': <'active'>, 'IncomingLine': <'+15550999'>, 'Name': <'Bob'>})],)";
+        assert_eq!(
+            parse_hfp_get_calls("/org/pipewire/Telephony/ag1", get_calls_out),
+            vec![HfpCallInfo {
+                call_path: "/org/pipewire/Telephony/ag1/call2".into(),
+                modem_path: "/org/pipewire/Telephony/ag1".into(),
+                state: HfpCallState::Active,
+                line_id: "+15550999".into(),
+                name: "Bob".into(),
+            }]
+        );
+        assert!(parse_hfp_get_calls("/org/pipewire/Telephony/ag1", "(@a(oa{sv}) [],)").is_empty());
+    }
+
+    #[test]
+    fn parses_hfp_dbus_monitor_events() {
+        let log = "\
+signal time=1700000010.100 sender=:1.13 -> destination=(null destination) serial=42 path=/org/pipewire/Telephony/ag1; interface=org.ofono.VoiceCallManager; member=CallAdded
+   object path \"/org/pipewire/Telephony/ag1/call1\"
+   array [
+      dict entry(
+         string \"LineIdentification\"
+         variant             string \"+15550101\"
+      )
+      dict entry(
+         string \"Name\"
+         variant             string \"Alice\"
+      )
+      dict entry(
+         string \"State\"
+         variant             string \"incoming\"
+      )
+   ]
+signal time=1700000012.200 sender=:1.13 -> destination=(null destination) serial=43 path=/org/pipewire/Telephony/ag1/call1; interface=org.freedesktop.DBus.Properties; member=PropertiesChanged
+   string \"org.pipewire.Telephony.Call1\"
+   array [
+      dict entry(
+         string \"State\"
+         variant             string \"active\"
+      )
+   ]
+   array [
+   ]
+signal time=1700000015.300 sender=:1.13 -> destination=(null destination) serial=44 path=/org/pipewire/Telephony/ag1/call1; interface=org.ofono.VoiceCall; member=PropertyChanged
+   string \"Name\"
+   variant       string \"Alice Work\"
+signal time=1700000020.400 sender=:1.13 -> destination=(null destination) serial=45 path=/org/pipewire/Telephony/ag1; interface=org.ofono.VoiceCallManager; member=CallRemoved
+   object path \"/org/pipewire/Telephony/ag1/call1\"
+";
+        let mut parser = HfpDbusParser::new();
+        let events: Vec<HfpMonitorEvent> = log.lines().filter_map(|l| parser.feed_line(l)).collect();
+        assert_eq!(events.len(), 4);
+        assert!(matches!(
+            &events[0],
+            HfpMonitorEvent::CallUpdated { call_path, state: Some(HfpCallState::Incoming), line_id, name, .. }
+            if call_path == "/org/pipewire/Telephony/ag1/call1" && line_id == "+15550101" && name == "Alice"
+        ));
+        assert!(matches!(
+            &events[1],
+            HfpMonitorEvent::CallUpdated { call_path, state: Some(HfpCallState::Active), .. }
+            if call_path == "/org/pipewire/Telephony/ag1/call1"
+        ));
+        assert!(matches!(
+            &events[2],
+            HfpMonitorEvent::CallUpdated { call_path, state: None, name, .. }
+            if call_path == "/org/pipewire/Telephony/ag1/call1" && name == "Alice Work"
+        ));
+        assert_eq!(
+            events[3],
+            HfpMonitorEvent::CallRemoved {
+                call_path: "/org/pipewire/Telephony/ag1/call1".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn bluetooth_hfp_call_lifecycle_and_kde_coexistence() {
+        let mut tracker = CallTracker::new();
+        let t0 = Instant::now();
+
+        let tr = tracker.apply_at(
+            CallSignal::HfpCallState {
+                bus: HfpBusKind::PipeWireSession,
+                call_path: "/org/pipewire/Telephony/ag1/call1".into(),
+                device_id: "7C:F0:E5:F7:49:28".into(),
+                device_name: "OnePlus Nord CE5".into(),
+                state: HfpCallState::Incoming,
+                caller_name: "".into(),
+                number: "+15550101".into(),
+            },
+            t0,
+        );
+        assert!(tr.entered_incoming());
+        let info = tracker.state().info().unwrap();
+        assert_eq!(info.source, CallSource::BluetoothHfp);
+        assert_eq!(info.hfp_call_path.as_deref(), Some("/org/pipewire/Telephony/ag1/call1"));
+        assert_eq!(info.hfp_bus, Some(HfpBusKind::PipeWireSession));
+        assert_eq!(info.caller_name, "+15550101");
+
+        // PropertyChanged enriches caller name without resetting seq.
+        let tr = tracker.apply_at(
+            CallSignal::HfpCallState {
+                bus: HfpBusKind::PipeWireSession,
+                call_path: "/org/pipewire/Telephony/ag1/call1".into(),
+                device_id: "7C:F0:E5:F7:49:28".into(),
+                device_name: "OnePlus Nord CE5".into(),
+                state: HfpCallState::Incoming,
+                caller_name: "Alice".into(),
+                number: "".into(),
+            },
+            t0 + Duration::from_millis(100),
+        );
+        assert!(tr.is_changed());
+        assert_eq!(tracker.state().info().unwrap().seq, 1);
+        assert_eq!(tracker.state().info().unwrap().caller_name, "Alice");
+
+        // Unrelated KDE allNotificationsRemoved must NOT clear Bluetooth HFP call.
+        let tr = tracker.apply_at(
+            CallSignal::Ended {
+                device_id: "kde-dev-1".into(),
+                notif_public_id: None,
+                reason: EndReason::NotificationRemoved,
+            },
+            t0 + Duration::from_millis(200),
+        );
+        assert!(!tr.cleared());
+        assert!(tracker.state().is_incoming());
+
+        // Active transition via HFP
+        let tr = tracker.apply_at(
+            CallSignal::HfpCallState {
+                bus: HfpBusKind::PipeWireSession,
+                call_path: "/org/pipewire/Telephony/ag1/call1".into(),
+                device_id: "7C:F0:E5:F7:49:28".into(),
+                device_name: "OnePlus Nord CE5".into(),
+                state: HfpCallState::Active,
+                caller_name: "".into(),
+                number: "".into(),
+            },
+            t0 + Duration::from_secs(1),
+        );
+        assert!(tr.entered_active());
+        assert_eq!(
+            tracker.state().info().unwrap().hfp_call_path.as_deref(),
+            Some("/org/pipewire/Telephony/ag1/call1")
+        );
+
+        // CallRemoved clears active HFP call.
+        let tr = tracker.apply_at(
+            CallSignal::HfpCallRemoved {
+                call_path: "/org/pipewire/Telephony/ag1/call1".into(),
+            },
+            t0 + Duration::from_secs(10),
+        );
+        assert!(tr.cleared());
+        assert!(tracker.state().is_idle());
     }
 }

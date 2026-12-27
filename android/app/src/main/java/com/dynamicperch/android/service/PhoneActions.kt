@@ -50,13 +50,15 @@ object PhoneActions {
 
     @SuppressLint("MissingPermission")
     fun dialNumber(context: Context, number: String): Result<Unit> = runCatching {
-        val clean = number.filter { it.isDigit() || it in setOf('+', '*', '#') }
+        val clean = number.filter { it.isDigit() || it in setOf('+', '*', '#') }.take(24)
         if (clean.isEmpty()) error("Empty phone number")
+        val hasUssdChars = clean.contains('*') || clean.contains('#')
         val hasCallPerm = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.CALL_PHONE,
         ) == PackageManager.PERMISSION_GRANTED
-        val action = if (hasCallPerm) Intent.ACTION_CALL else Intent.ACTION_DIAL
+        // Never silently auto-execute MMI/USSD codes via ACTION_CALL; fall back to ACTION_DIAL.
+        val action = if (hasCallPerm && !hasUssdChars) Intent.ACTION_CALL else Intent.ACTION_DIAL
         val intent = Intent(action, Uri.parse("tel:${Uri.encode(clean)}")).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }

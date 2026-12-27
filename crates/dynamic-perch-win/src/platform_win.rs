@@ -66,9 +66,14 @@ pub fn run() {
 
     let (cfg, _) = load_config();
     let (tx, rx) = EventSender::new();
-    let hub = CompanionHub::new();
+    let hub = CompanionHub::new_with_token(cfg.phone_bridge.companion_token.clone());
 
-    start_companion_server(hub.clone(), tx.clone(), cfg.phone_bridge.companion_port);
+    start_companion_server(
+        hub.clone(),
+        tx.clone(),
+        cfg.phone_bridge.companion_port,
+        cfg.phone_bridge.allow_remote_clipboard,
+    );
     let tx_agent = tx.clone();
     agent_ipc::start_server(move |req| {
         tx_agent.send(WinAppEvent::AgentRequest(req));
@@ -356,10 +361,32 @@ fn execute_win_side_effect(action: Action) {
             Action::CtlVolUp => tap_vk(VK_VOLUME_UP),
             Action::CtlVolDown => tap_vk(VK_VOLUME_DOWN),
             Action::TaskKill(pid) => {
-                let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
-                if h != 0 {
-                    TerminateProcess(h, 1);
-                    CloseHandle(h);
+                if pid > 4 {
+                    let expected_name = RT.with(|c| {
+                        c.borrow()
+                            .as_ref()
+                            .and_then(|rt| rt.state.panels.procs.iter().find(|p| p.pid == pid).map(|p| p.name.clone()))
+                    });
+                    let h = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+                    if h != 0 {
+                        let mut exe_buf = [0u16; 512];
+                        let mut sz = exe_buf.len() as DWORD;
+                        let name_ok = if let Some(exp) = expected_name {
+                            if QueryFullProcessImageNameW(h, 0, exe_buf.as_mut_ptr(), &mut sz) != 0 && sz > 0 {
+                                let full = String::from_utf16_lossy(&exe_buf[..sz as usize]);
+                                let base = full.rsplit(['\\', '/']).next().unwrap_or("");
+                                base.eq_ignore_ascii_case(&exp)
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
+                        if name_ok {
+                            TerminateProcess(h, 1);
+                        }
+                        CloseHandle(h);
+                    }
                 }
             }
             Action::ClipCopy(idx) => {
@@ -732,15 +759,39 @@ fn capture_screen_to_disk(tx: &EventSender) {
     let _ = std::fs::create_dir_all(&dir);
     let ts = Local::now().format("%Y%m%d_%H%M%S");
     let path = dir.join(format!("shot_{ts}.png"));
-    let ps = format!(
-        "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $bmp=New-Object System.Drawing.Bitmap($b.Width,$b.Height); $g=[System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Location,[System.Drawing.Point]::Empty,$b.Size); $bmp.Save('{}');",
-        path.display()
-    );
+    let ps = "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $bmp=New-Object System.Drawing.Bitmap($b.Width,$b.Height); $g=[System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Location,[System.Drawing.Point]::Empty,$b.Size); $bmp.Save($env:DP_SHOT_PATH);";
     let tx = tx.clone();
     std::thread::spawn(move || {
-        let ok = Command::new("powershell").args(["-NoProfile", "-Command", &ps]).status().is_ok_and(|s| s.success());
+        let ok = Command::new("powershell")
+            .args(["-NoProfile", "-Command", ps])
+            .env("DP_SHOT_PATH", &path)
+            .status()
+            .is_ok_and(|s| s.success());
         tx.send(WinAppEvent::StatusToast(if ok { "Screenshot saved".into() } else { "Screenshot failed".into() }));
     });
+}
+
+pub fn shell_open_url(url: &str) {
+    if !dynamic_perch_core::config::is_safe_http_url(url) {
+        return;
+    }
+    let op = to_wide("open");
+    let target = to_wide(url.trim());
+    unsafe {
+        ShellExecuteW(0, op.as_ptr(), target.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOW);
+    }
+}
+
+pub fn shell_open_path(path: &str) {
+    let p = std::path::Path::new(path);
+    if !p.exists() {
+        return;
+    }
+    let op = to_wide("open");
+    let target = to_wide(path);
+    unsafe {
+        ShellExecuteW(0, op.as_ptr(), target.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOW);
+    }
 }
 
 fn spawn_initial_polls(tx: EventSender, weather_place: String) {
@@ -885,7 +936,7 @@ try {
     })
 }
 
-fn start_companion_server(hub: CompanionHub, tx: EventSender, port: u16) {
+fn start_companion_server(hub: CompanionHub, tx: EventSender, port: u16, allow_remote_clipboard: bool) {
     let hub_c = hub.clone();
     hub.start_listener(port, move |peer_id, env| match env {
         BridgeEnvelope::Hello { .. } => {
@@ -949,8 +1000,10 @@ fn start_companion_server(hub: CompanionHub, tx: EventSender, port: u16) {
             }));
         }
         BridgeEnvelope::ClipboardSync { text, .. } => {
-            write_clipboard_text(&text);
-            tx.send(WinAppEvent::ClipboardText(text));
+            if allow_remote_clipboard && !text.is_empty() && text.len() <= 64 * 1024 {
+                write_clipboard_text(&text);
+                tx.send(WinAppEvent::ClipboardText(text));
+            }
         }
         _ => {}
     });

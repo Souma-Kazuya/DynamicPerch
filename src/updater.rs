@@ -3,9 +3,11 @@
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+
+use dynamic_perch_core::crypto::sha256_reader;
+use dynamic_perch_core::updater::is_trusted_release_url;
 
 use crate::events::{AppEvent, EventSender, PopupKind};
 
@@ -161,7 +163,17 @@ pub fn install_update(info: ReleaseInfo, tx: EventSender) {
     std::thread::spawn(move || {
         let _lock = ResetUpdateLock;
         let Some(url) = info.asset_url.clone() else {
-            let _ = Command::new("xdg-open").arg(&info.html_url).spawn();
+            crate::kept::open_http_url(&info.html_url);
+            return;
+        };
+        if !is_trusted_release_url(&url) {
+            tx.send(AppEvent::UpdateAvailable(info));
+            tx.send(AppEvent::StatusToast("Untrusted update download URL".into()));
+            return;
+        }
+        let Some(sums_url) = info.sums_url.clone().filter(|u| is_trusted_release_url(u)) else {
+            tx.send(AppEvent::UpdateAvailable(info));
+            tx.send(AppEvent::StatusToast("Update blocked: missing SHA256SUMS.txt".into()));
             return;
         };
         let Some((mut target, _)) = update_target() else {
@@ -205,16 +217,30 @@ pub fn install_update(info: ReleaseInfo, tx: EventSender) {
         }
         drop(file);
 
-        // Verify SHA-256 if SHA256SUMS.txt is published in the release
-        if let Some(sums_url) = &info.sums_url
-            && let Ok(sresp) = agent
-                .get(sums_url)
-                .set("User-Agent", concat!("DynamicPerch/", env!("CARGO_PKG_VERSION")))
-                .call()
-            && let Ok(sums_txt) = sresp.into_string()
-            && let Some(expected) = find_expected_sha256(&sums_txt, &info.asset_name)
-            && !verify_file_sha256(&tmp, &expected)
-        {
+        // Fail closed: require SHA256SUMS.txt download, matching entry, and in-process SHA-256 verification.
+        let Ok(sresp) = agent
+            .get(&sums_url)
+            .set("User-Agent", concat!("DynamicPerch/", env!("CARGO_PKG_VERSION")))
+            .call()
+        else {
+            let _ = std::fs::remove_file(&tmp);
+            tx.send(AppEvent::UpdateAvailable(info));
+            tx.send(AppEvent::StatusToast("Update blocked: failed to fetch checksums".into()));
+            return;
+        };
+        let Ok(sums_txt) = sresp.into_string() else {
+            let _ = std::fs::remove_file(&tmp);
+            tx.send(AppEvent::UpdateAvailable(info));
+            tx.send(AppEvent::StatusToast("Update blocked: invalid checksum manifest".into()));
+            return;
+        };
+        let Some(expected) = find_expected_sha256(&sums_txt, &info.asset_name) else {
+            let _ = std::fs::remove_file(&tmp);
+            tx.send(AppEvent::UpdateAvailable(info));
+            tx.send(AppEvent::StatusToast("Update blocked: asset missing from SHA256SUMS.txt".into()));
+            return;
+        };
+        if !verify_file_sha256(&tmp, &expected) {
             let _ = std::fs::remove_file(&tmp);
             tx.send(AppEvent::UpdateAvailable(info));
             tx.send(AppEvent::StatusToast("Update checksum mismatch!".into()));
@@ -243,7 +269,7 @@ pub fn spawn_clean_relaunch(relaunch_path: &Path) {
     let script = format!(
         "i=0; while kill -0 {pid} 2>/dev/null && [ $i -lt 40 ]; do sleep 0.1; i=$((i+1)); done; sleep 0.2; exec \"$1\""
     );
-    let mut cmd = Command::new("sh");
+    let mut cmd = std::process::Command::new("sh");
     cmd.args(["-c", &script, "dynamic-perch-relaunch", &relaunch_path.display().to_string()]);
     for var in ["APPIMAGE", "APPDIR", "OWD", "ARGV0", "APPIMAGE_EXTRACT_AND_RUN"] {
         cmd.env_remove(var);
@@ -274,18 +300,10 @@ fn dir_writable(dir: Option<&Path>) -> bool {
 }
 
 fn verify_file_sha256(path: &Path, expected_hex: &str) -> bool {
-    let Ok(out) = Command::new("sha256sum").arg(path).output() else {
-        return true; // sha256sum unavailable
-    };
-    if !out.status.success() {
+    let Ok(mut file) = std::fs::File::open(path) else {
         return false;
-    }
-    let got = String::from_utf8_lossy(&out.stdout)
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_lowercase();
-    got == expected_hex
+    };
+    sha256_reader(&mut file).is_ok_and(|got| got == expected_hex)
 }
 
 #[cfg(test)]

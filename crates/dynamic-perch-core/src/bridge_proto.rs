@@ -39,6 +39,8 @@ pub enum BridgeEnvelope {
         battery: Option<i32>,
         #[serde(default)]
         charging: bool,
+        #[serde(default)]
+        auth_token: String,
     },
     CallState {
         device_id: String,
@@ -126,11 +128,34 @@ struct PeerEntry {
 #[derive(Clone, Default)]
 pub struct CompanionHub {
     peers: Arc<Mutex<HashMap<String, PeerEntry>>>,
+    auth_token: Arc<std::sync::RwLock<String>>,
 }
+
+const MAX_BRIDGE_LINE_BYTES: usize = 256 * 1024;
 
 impl CompanionHub {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn new_with_token(token: String) -> Self {
+        Self {
+            peers: Arc::new(Mutex::new(HashMap::new())),
+            auth_token: Arc::new(std::sync::RwLock::new(token)),
+        }
+    }
+
+    pub fn set_auth_token(&self, token: String) {
+        if let Ok(mut guard) = self.auth_token.write() {
+            *guard = token;
+        }
+    }
+
+    fn expected_token(&self) -> String {
+        self.auth_token
+            .read()
+            .map(|t| t.clone())
+            .unwrap_or_default()
     }
 
     pub fn connected_devices(&self) -> Vec<ConnectedCompanion> {
@@ -208,6 +233,37 @@ impl CompanionHub {
     }
 }
 
+fn read_bounded_line<R: BufRead>(reader: &mut R, out: &mut String, max_bytes: usize) -> std::io::Result<usize> {
+    out.clear();
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        let avail = reader.fill_buf()?;
+        if avail.is_empty() {
+            break;
+        }
+        if let Some(pos) = avail.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if buf.len() + take > max_bytes {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "frame too large"));
+            }
+            buf.extend_from_slice(&avail[..take]);
+            reader.consume(take);
+            break;
+        }
+        let take = avail.len().min(chunk.len());
+        if buf.len() + take > max_bytes {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "frame too large"));
+        }
+        chunk[..take].copy_from_slice(&avail[..take]);
+        buf.extend_from_slice(&chunk[..take]);
+        reader.consume(take);
+    }
+    let len = buf.len();
+    *out = String::from_utf8_lossy(&buf).into_owned();
+    Ok(len)
+}
+
 fn handle_peer<F>(hub: CompanionHub, stream: TcpStream, on_message: Arc<F>)
 where
     F: Fn(&str, BridgeEnvelope) + Send + Sync + 'static,
@@ -219,9 +275,15 @@ where
     let Ok(writer) = stream.try_clone() else { return };
     let mut reader = BufReader::new(stream);
     let mut dev_id = format!("companion-{peer_addr}");
+    let mut authenticated = hub.expected_token().is_empty();
+    let mut pending_writer = Some(writer);
 
-    // Register initial provisional peer until Hello arrives
-    if let Ok(mut guard) = hub.peers.lock() {
+    // Only register in `hub.peers` once authenticated so unauthenticated sockets cannot
+    // appear as connected companions or intercept `send_to("")` / `broadcast()`.
+    if authenticated
+        && let Some(w) = pending_writer.take()
+        && let Ok(mut guard) = hub.peers.lock()
+    {
         guard.insert(
             dev_id.clone(),
             PeerEntry {
@@ -232,39 +294,73 @@ where
                     charging: false,
                     peer_addr: peer_addr.clone(),
                 },
-                writer,
+                writer: w,
             },
         );
     }
 
     let mut line = String::new();
-    while reader.read_line(&mut line).unwrap_or(0) > 0 {
+    while read_bounded_line(&mut reader, &mut line, MAX_BRIDGE_LINE_BYTES).unwrap_or(0) > 0 {
         let trimmed = line.trim();
         if !trimmed.is_empty()
             && let Ok(env) = serde_json::from_str::<BridgeEnvelope>(trimmed)
         {
             match &env {
                 BridgeEnvelope::Ping => {
-                    let _ = hub.send_to(&dev_id, &BridgeEnvelope::Pong);
+                    if authenticated {
+                        let _ = hub.send_to(&dev_id, &BridgeEnvelope::Pong);
+                    }
                 }
                 BridgeEnvelope::Hello {
                     device_id,
                     device_name,
                     battery,
                     charging,
+                    auth_token,
                     ..
                 } => {
-                    if let Ok(mut guard) = hub.peers.lock()
-                        && let Some(mut entry) = guard.remove(&dev_id)
+                    let expected = hub.expected_token();
+                    if !expected.is_empty()
+                        && !crate::crypto::constant_time_eq(auth_token.as_bytes(), expected.as_bytes())
                     {
-                        if !device_id.is_empty() {
-                            dev_id = device_id.clone();
+                        break;
+                    }
+                    authenticated = true;
+
+                    let mut collision = false;
+                    if let Ok(mut guard) = hub.peers.lock() {
+                        if !device_id.is_empty() && *device_id != dev_id && guard.contains_key(device_id) {
+                            collision = true;
+                        } else if let Some(w) = pending_writer.take() {
+                            if !device_id.is_empty() {
+                                dev_id = device_id.clone();
+                            }
+                            guard.insert(
+                                dev_id.clone(),
+                                PeerEntry {
+                                    info: ConnectedCompanion {
+                                        device_id: dev_id.clone(),
+                                        device_name: device_name.clone(),
+                                        battery: *battery,
+                                        charging: *charging,
+                                        peer_addr: peer_addr.clone(),
+                                    },
+                                    writer: w,
+                                },
+                            );
+                        } else if let Some(mut entry) = guard.remove(&dev_id) {
+                            if !device_id.is_empty() {
+                                dev_id = device_id.clone();
+                            }
+                            entry.info.device_id = dev_id.clone();
+                            entry.info.device_name = device_name.clone();
+                            entry.info.battery = *battery;
+                            entry.info.charging = *charging;
+                            guard.insert(dev_id.clone(), entry);
                         }
-                        entry.info.device_id = dev_id.clone();
-                        entry.info.device_name = device_name.clone();
-                        entry.info.battery = *battery;
-                        entry.info.charging = *charging;
-                        guard.insert(dev_id.clone(), entry);
+                    }
+                    if collision {
+                        break;
                     }
                     let _ = hub.send_to(
                         &dev_id,
@@ -275,18 +371,24 @@ where
                             version: env!("CARGO_PKG_VERSION").into(),
                             battery: None,
                             charging: false,
+                            auth_token: String::new(),
                         },
                     );
                     let _ = hub.send_to(&dev_id, &BridgeEnvelope::RequestRecentCalls);
+                    on_message(&dev_id, env);
                 }
-                _ => {}
+                _ => {
+                    if !authenticated {
+                        break;
+                    }
+                    on_message(&dev_id, env);
+                }
             }
-            on_message(&dev_id, env);
         }
         line.clear();
     }
 
-    if let Ok(mut guard) = hub.peers.lock() {
+    if authenticated && let Ok(mut guard) = hub.peers.lock() {
         guard.remove(&dev_id);
     }
 }
@@ -317,5 +419,78 @@ mod tests {
         };
         let cmd_json = serde_json::to_string(&cmd).unwrap();
         assert_eq!(serde_json::from_str::<BridgeEnvelope>(&cmd_json).unwrap(), cmd);
+    }
+
+    #[test]
+    fn rejects_unauthenticated_peer_and_device_hijack() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hub = CompanionHub::new_with_token("top-secret-token".into());
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+
+        let hub_srv = hub.clone();
+        let seen_srv = seen.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten().take(3) {
+                let h = hub_srv.clone();
+                let s = seen_srv.clone();
+                std::thread::spawn(move || {
+                    handle_peer(h, stream, Arc::new(move |id: &str, env: BridgeEnvelope| {
+                        if let BridgeEnvelope::ClipboardSync { text, .. } = env {
+                            s.lock().unwrap().push(format!("{id}:{text}"));
+                        }
+                    }));
+                });
+            }
+        });
+
+        // 1. Pre-auth ClipboardSync must be dropped and not registered
+        let mut s1 = TcpStream::connect(addr).unwrap();
+        writeln!(s1, "{{\"type\":\"clipboard_sync\",\"device_id\":\"evil\",\"text\":\"pwn\"}}").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        assert!(hub.connected_devices().is_empty());
+        assert!(seen.lock().unwrap().is_empty());
+
+        // 2. Wrong auth_token in Hello must be rejected
+        let mut s2 = TcpStream::connect(addr).unwrap();
+        writeln!(
+            s2,
+            "{}",
+            serde_json::to_string(&BridgeEnvelope::Hello {
+                device_id: "phone-1".into(),
+                device_name: "Evil".into(),
+                platform: "android".into(),
+                version: "0.5".into(),
+                battery: None,
+                charging: false,
+                auth_token: "wrong".into(),
+            })
+            .unwrap()
+        )
+        .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        assert!(hub.connected_devices().is_empty());
+
+        // 3. Valid auth_token registers peer and accepts ClipboardSync
+        let mut s3 = TcpStream::connect(addr).unwrap();
+        writeln!(
+            s3,
+            "{}",
+            serde_json::to_string(&BridgeEnvelope::Hello {
+                device_id: "phone-1".into(),
+                device_name: "Pixel".into(),
+                platform: "android".into(),
+                version: "0.5".into(),
+                battery: Some(90),
+                charging: false,
+                auth_token: "top-secret-token".into(),
+            })
+            .unwrap()
+        )
+        .unwrap();
+        writeln!(s3, "{{\"type\":\"clipboard_sync\",\"device_id\":\"phone-1\",\"text\":\"hi\"}}").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(hub.connected_devices().len(), 1);
+        assert_eq!(seen.lock().unwrap().as_slice(), &["phone-1:hi".to_string()]);
     }
 }

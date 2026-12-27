@@ -119,6 +119,7 @@ fn should_show_call_dismiss(info: &CallInfo, bridge_cfg: &PhoneBridgeCfg) -> boo
     info.last_error.is_some()
         || (info.notif_public_id.is_none()
             && info.hangup_action.is_none()
+            && info.hfp_call_path.is_none()
             && !info.adb_tracked
             && hangup_cmd_unset)
 }
@@ -312,20 +313,33 @@ impl IslandState {
 }
 
 fn focus_app_window(app_hint: &str) {
-    let hint = app_hint.to_string();
+    let hint: String = app_hint
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .to_string();
+    if hint.is_empty() {
+        return;
+    }
     std::thread::spawn(move || {
-        // KDE KWin (kdotool), Hyprland (hyprctl), or X11 (wmctrl)
-        let _ = std::process::Command::new("sh")
-            .args([
-                "-c",
-                &format!(
-                    "kdotool search --name \"{0}\" windowactivate 2>/dev/null || \
-                     hyprctl dispatch focuswindow \"title:{0}\" 2>/dev/null || \
-                     wmctrl -a \"{0}\" 2>/dev/null",
-                    hint.replace('"', "")
-                ),
-            ])
-            .spawn();
+        // KDE KWin (kdotool), Hyprland (hyprctl), or X11 (wmctrl) — invoked directly without a shell
+        if std::process::Command::new("kdotool")
+            .args(["search", "--name", &hint, "windowactivate"])
+            .status()
+            .is_ok_and(|s| s.success())
+        {
+            return;
+        }
+        let hypr_target = format!("title:{hint}");
+        if std::process::Command::new("hyprctl")
+            .args(["dispatch", "focuswindow", &hypr_target])
+            .status()
+            .is_ok_and(|s| s.success())
+        {
+            return;
+        }
+        let _ = std::process::Command::new("wmctrl").args(["-a", &hint]).status();
     });
 }
 
@@ -1147,11 +1161,13 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                             dirty = true;
                         }
                     } else {
-                        s.cfg.island.paused = false;
-                        s.agent_queue.push_back(req);
-                        s.set_expanded(true, &win_c);
-                        s.sync_target();
-                        dirty = true;
+                        if s.agent_queue.len() < 32 {
+                            s.cfg.island.paused = false;
+                            s.agent_queue.push_back(req);
+                            s.set_expanded(true, &win_c);
+                            s.sync_target();
+                            dirty = true;
+                        }
                     }
                     continue;
                 }
@@ -1212,6 +1228,8 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                     }
                     AppEvent::ConfigUpdated(new_cfg) => {
                         s.cfg = *new_cfg.clone();
+                        crate::phone_bridge::global_companion_hub()
+                            .set_auth_token(s.cfg.phone_bridge.companion_token.clone());
                         s.phone_bridge.update_config(s.cfg.phone_bridge.clone());
                         if s.cfg.phone_bridge.enabled {
                             crate::phone_bridge::start_call_monitor(s.tx.clone(), s.phone_bridge.clone());
@@ -1756,6 +1774,8 @@ mod tests {
             notif_public_id: notif_public_id.map(String::from),
             notif_internal_id: None,
             retired_incoming_public_id: None,
+            hfp_call_path: None,
+            hfp_bus: None,
             pickup_action: None,
             hangup_action: hangup_action.map(String::from),
             source: CallSource::KdeNotification,
@@ -2053,5 +2073,89 @@ mod tests {
             compute_desired_size_class(false, false, false, tracker.state(), false, None, false, Idle::Clock),
             SizeClass::Collapsed
         );
+    }
+
+    #[test]
+    fn notch_bluetooth_hfp_call_pickup_and_hangup_hit_regions() {
+        let cfg = Config::default();
+        let surf = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 700, 320).unwrap();
+        let cr = gtk4::cairo::Context::new(&surf).unwrap();
+        let p = Painter::new(&cr, &cfg.theme);
+        let hov = |_: RectF| false;
+        let mut tracker = CallTracker::new();
+
+        tracker.apply(CallSignal::HfpCallState {
+            bus: crate::call::HfpBusKind::PipeWireSession,
+            call_path: "/org/pipewire/Telephony/ag1/call1".into(),
+            device_id: "7C:F0:E5:F7:49:28".into(),
+            device_name: "OnePlus Nord CE5".into(),
+            state: crate::call::HfpCallState::Incoming,
+            caller_name: "Alice".into(),
+            number: "+15550101".into(),
+        });
+
+        let incoming_info = tracker.state().info().unwrap().clone();
+        assert!(!should_show_call_dismiss(&incoming_info, &cfg.phone_bridge));
+        assert_eq!(
+            compute_desired_size_class(false, false, false, tracker.state(), false, None, false, Idle::Clock),
+            SizeClass::CallPopup
+        );
+
+        let (pw, ph) = island_size_dip(&cfg.island, SizeClass::CallPopup);
+        let mut hits = Vec::new();
+        draw_call_popup(
+            &p,
+            RectF::new(0.0, 0.0, pw, ph),
+            shoulder_dip(&cfg.island, SizeClass::CallPopup),
+            &incoming_info,
+            &cfg.phone_bridge,
+            &mut hits,
+            &hov,
+        );
+        let pick_region = hits.iter().find(|h| h.action == Action::CallPickUp).expect("Pick Up hit region");
+        let (px, py) = center_of(pick_region.rect);
+        assert_eq!(hit_test(&hits, px, py).unwrap().action, Action::CallPickUp);
+
+        // Simulated PickUp success transitions to CallActive and keeps hfp_call_path for HangUp.
+        tracker.apply(CallSignal::ActionResult {
+            seq: incoming_info.seq,
+            action: CallControlAction::PickUp,
+            device_id: incoming_info.device_id.clone(),
+            result: Ok(()),
+        });
+        assert_eq!(
+            compute_desired_size_class(false, false, false, tracker.state(), false, None, false, Idle::Clock),
+            SizeClass::CallActive
+        );
+        let active_info = tracker.state().info().unwrap().clone();
+        assert_eq!(
+            active_info.hfp_call_path.as_deref(),
+            Some("/org/pipewire/Telephony/ag1/call1")
+        );
+        assert!(!should_show_call_dismiss(&active_info, &cfg.phone_bridge));
+
+        let (aw, ah) = island_size_dip(&cfg.island, SizeClass::CallActive);
+        hits.clear();
+        draw_call_active_pill(
+            &p,
+            RectF::new(0.0, 0.0, aw, ah),
+            shoulder_dip(&cfg.island, SizeClass::CallActive),
+            &active_info,
+            &cfg.phone_bridge,
+            &mut hits,
+            &hov,
+        );
+        let hang_region = hits.iter().find(|h| h.action == Action::CallHangUp).expect("Active Hang Up hit region");
+        let (hx, hy) = center_of(hang_region.rect);
+        assert_eq!(hit_test(&hits, hx, hy).unwrap().action, Action::CallHangUp);
+
+        // Simulated HangUp success returns to Idle.
+        tracker.apply(CallSignal::ActionResult {
+            seq: active_info.seq,
+            action: CallControlAction::HangUp,
+            device_id: active_info.device_id,
+            result: Ok(()),
+        });
+        assert!(tracker.state().is_idle());
     }
 }

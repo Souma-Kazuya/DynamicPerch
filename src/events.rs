@@ -22,6 +22,7 @@ pub struct LyricLine {
 #[derive(Debug, Clone)]
 pub struct ProcessInfo {
     pub pid: i32,
+    pub start_time: u64,
     pub name: String,
     pub cpu_pct: f32,
     pub mem_mb: f32,

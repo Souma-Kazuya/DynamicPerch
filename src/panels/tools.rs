@@ -159,19 +159,48 @@ pub fn take_screenshot(region: bool) -> String {
     let _ = std::fs::create_dir_all(&dir);
     let out = dir.join(format!("shot-{}.png", chrono::Local::now().format("%Y%m%d-%H%M%S")));
     let out_s = out.to_string_lossy().to_string();
+    let fname = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "shot.png".into());
 
     if Command::new("which").arg("spectacle").output().is_ok_and(|o| o.status.success()) {
         let flag = if region { "-r" } else { "-f" };
         let _ = Command::new("spectacle").args([flag, "-b", "-c", "-o", &out_s]).spawn();
-        return format!("Spectacle saving to screenshots/{}", out.file_name().unwrap().to_string_lossy());
+        return format!("Spectacle saving to screenshots/{fname}");
     }
-    let cmd = if region {
-        format!("grim -g \"$(slurp)\" \"{out_s}\" && wl-copy < \"{out_s}\"")
-    } else {
-        format!("grim \"{out_s}\" && wl-copy < \"{out_s}\"")
-    };
-    let _ = Command::new("sh").args(["-c", &cmd]).spawn();
-    format!("Saved to screenshots/{}", out.file_name().unwrap().to_string_lossy())
+
+    let out_clone = out.clone();
+    std::thread::spawn(move || {
+        use std::io::Write;
+        use std::process::Stdio;
+        let ok = if region {
+            if let Ok(slurp) = Command::new("slurp").output()
+                && slurp.status.success()
+            {
+                let geom = String::from_utf8_lossy(&slurp.stdout).trim().to_string();
+                !geom.is_empty()
+                    && Command::new("grim")
+                        .args(["-g", &geom])
+                        .arg(&out_clone)
+                        .status()
+                        .is_ok_and(|s| s.success())
+            } else {
+                false
+            }
+        } else {
+            Command::new("grim")
+                .arg(&out_clone)
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        if ok && let Ok(bytes) = std::fs::read(&out_clone)
+            && let Ok(mut child) = Command::new("wl-copy").stdin(Stdio::piped()).spawn()
+        {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(&bytes);
+            }
+            let _ = child.wait();
+        }
+    });
+    format!("Saved to screenshots/{fname}")
 }
 
 impl Panel for ToolsPanel {

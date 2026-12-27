@@ -1,7 +1,6 @@
 //! File Shelf panel: Copy/Move switch, drag-in & drag-out paths (`shelf.json`).
 
 use std::path::PathBuf;
-use std::process::Command;
 
 use crate::kept;
 use crate::layout::RectF;
@@ -105,7 +104,7 @@ impl Panel for ShelfPanel {
             }
             Action::ShelfOpen(i) => {
                 if let Some(p) = self.paths.get(*i) {
-                    let _ = Command::new("xdg-open").arg(p).spawn();
+                    kept::open_local_path(p);
                 }
                 true
             }

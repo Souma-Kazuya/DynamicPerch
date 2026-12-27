@@ -358,6 +358,8 @@ pub struct PhoneBridgeCfg {
     pub enabled: bool,
     pub prefer_adb: bool,
     pub companion_port: u16,
+    pub companion_token: String,
+    pub allow_remote_clipboard: bool,
     pub pickup_cmd: Option<String>,
     pub hangup_cmd: Option<String>,
     pub dialer_apps: Vec<String>,
@@ -369,6 +371,8 @@ impl Default for PhoneBridgeCfg {
             enabled: true,
             prefer_adb: false,
             companion_port: crate::bridge_proto::COMPANION_PORT,
+            companion_token: String::new(),
+            allow_remote_clipboard: true,
             pickup_cmd: None,
             hangup_cmd: None,
             dialer_apps: vec![
@@ -480,10 +484,20 @@ pub fn save_config(cfg: &Config) {
     let path = config_path();
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+        }
     }
     if let Ok(text) = toml::to_string_pretty(cfg) {
         let tmp = path.with_extension("toml.tmp");
         if std::fs::write(&tmp, text).is_ok() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+            }
             let _ = std::fs::rename(&tmp, &path);
         }
     }
@@ -492,17 +506,132 @@ pub fn save_config(cfg: &Config) {
 pub fn load_config() -> (Config, Option<String>) {
     let path = config_path();
     if !path.exists() {
-        let cfg = Config::default();
+        let mut cfg = Config::default();
+        cfg.phone_bridge.companion_token = crate::crypto::generate_hex_token(16);
         save_config(&cfg);
         return (cfg, None);
     }
     match std::fs::read_to_string(&path) {
         Ok(text) => match toml::from_str::<Config>(&text) {
-            Ok(cfg) => (cfg, None),
-            Err(e) => (Config::default(), Some(format!("config.toml parse error: {e}"))),
+            Ok(mut cfg) => {
+                if cfg.phone_bridge.companion_token.trim().is_empty() {
+                    cfg.phone_bridge.companion_token = crate::crypto::generate_hex_token(16);
+                    save_config(&cfg);
+                }
+                (cfg, None)
+            }
+            Err(e) => {
+                let mut cfg = Config::default();
+                cfg.phone_bridge.companion_token = crate::crypto::generate_hex_token(16);
+                (cfg, Some(format!("config.toml parse error: {e}")))
+            }
         },
-        Err(e) => (Config::default(), Some(format!("failed to read config.toml: {e}"))),
+        Err(e) => {
+            let mut cfg = Config::default();
+            cfg.phone_bridge.companion_token = crate::crypto::generate_hex_token(16);
+            (cfg, Some(format!("failed to read config.toml: {e}")))
+        }
     }
+}
+
+/// Validates that a URL uses `http://` or `https://` and contains no control characters.
+pub fn is_safe_http_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    (trimmed.starts_with("https://") || trimmed.starts_with("http://"))
+        && !trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+/// Strips NUL and newline characters before passing untrusted values via environment variables.
+pub fn sanitize_env_value(s: &str) -> String {
+    s.chars().filter(|&c| c != '\0' && c != '\r' && c != '\n').collect()
+}
+
+/// Parses a freedesktop `.desktop` `Exec=` line into `(program, args)` without invoking a shell.
+/// Substitutes `%f`/`%u`/`%F`/`%U` with `file_arg` when supplied (or appends it if no placeholder is present).
+pub fn parse_desktop_exec(exec: &str, file_arg: Option<&std::path::Path>) -> Option<(String, Vec<String>)> {
+    let mut tokens = Vec::new();
+    let mut cur = String::new();
+    let mut in_token = false;
+    let mut in_quotes = false;
+    let mut chars = exec.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        if in_quotes {
+            match c {
+                '"' => in_quotes = false,
+                '\\' => {
+                    if let Some(next) = chars.next() {
+                        cur.push(next);
+                    }
+                }
+                _ => cur.push(c),
+            }
+        } else {
+            match c {
+                '"' => {
+                    in_quotes = true;
+                    in_token = true;
+                }
+                '\\' => {
+                    in_token = true;
+                    if let Some(next) = chars.next() {
+                        cur.push(next);
+                    }
+                }
+                c if c.is_whitespace() => {
+                    if in_token {
+                        tokens.push(std::mem::take(&mut cur));
+                        in_token = false;
+                    }
+                }
+                _ => {
+                    in_token = true;
+                    cur.push(c);
+                }
+            }
+        }
+    }
+    if in_token {
+        tokens.push(cur);
+    }
+
+    let mut iter = tokens.into_iter();
+    let prog = iter.next().filter(|s| !s.is_empty())?;
+    let mut args = Vec::new();
+    let mut placed_file = false;
+
+    for tok in iter {
+        match tok.as_str() {
+            "%f" | "%F" | "%u" | "%U" => {
+                if let Some(p) = file_arg {
+                    args.push(p.to_string_lossy().into_owned());
+                    placed_file = true;
+                }
+            }
+            "%i" | "%c" | "%k" | "%d" | "%D" | "%n" | "%N" | "%v" | "%m" => {}
+            _ => {
+                let cleaned = tok
+                    .replace("%f", "")
+                    .replace("%F", "")
+                    .replace("%u", "")
+                    .replace("%U", "")
+                    .replace("%i", "")
+                    .replace("%c", "")
+                    .replace("%k", "");
+                if !cleaned.is_empty() {
+                    args.push(cleaned);
+                }
+            }
+        }
+    }
+
+    if let Some(p) = file_arg
+        && !placed_file
+    {
+        args.push(p.to_string_lossy().into_owned());
+    }
+
+    Some((prog, args))
 }
 
 #[cfg(test)]
@@ -530,5 +659,19 @@ mod tests {
         assert_eq!(json, "\"#E11D48\"");
         let c2 = Rgba::parse("#1317229E").unwrap();
         assert_eq!(serde_json::to_string(&c2).unwrap(), "\"#1317229E\"");
+    }
+
+    #[test]
+    fn parses_desktop_exec_safely_without_shell() {
+        let (prog, args) = parse_desktop_exec("\"/usr/bin/my app\" --flag %u", Some(std::path::Path::new("/tmp/$(id).txt"))).unwrap();
+        assert_eq!(prog, "/usr/bin/my app");
+        assert_eq!(args, vec!["--flag", "/tmp/$(id).txt"]);
+
+        let (prog2, args2) = parse_desktop_exec("firefox --new-window %F", None).unwrap();
+        assert_eq!(prog2, "firefox");
+        assert_eq!(args2, vec!["--new-window"]);
+        assert!(is_safe_http_url("https://example.com/path"));
+        assert!(!is_safe_http_url("file:///etc/passwd"));
+        assert!(!is_safe_http_url("javascript:alert(1)"));
     }
 }

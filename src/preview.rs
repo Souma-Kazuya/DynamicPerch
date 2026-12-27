@@ -71,9 +71,18 @@ pub fn open_preview(app: &gtk4::Application, initial_path: PathBuf) {
                 pic.set_vexpand(true);
                 viewer.append(&pic);
             } else if ext == "pdf" {
-                let tmp = std::env::temp_dir().join("dp-preview");
+                let cache_dir = crate::kept::data_dir().join("preview-cache");
+                let _ = std::fs::create_dir_all(&cache_dir);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(&cache_dir, std::fs::Permissions::from_mode(0o700));
+                }
+                let prefix = format!("dp-preview-{}", std::process::id());
+                let tmp = cache_dir.join(&prefix);
+                let img_p = cache_dir.join(format!("{prefix}-1.png"));
+                let _ = std::fs::remove_file(&img_p);
                 let _ = Command::new("pdftoppm").args(["-png", "-f", "1", "-l", "1"]).arg(p).arg(&tmp).output();
-                let img_p = std::env::temp_dir().join("dp-preview-1.png");
                 if img_p.exists() {
                     let pic = gtk4::Picture::for_filename(&img_p);
                     pic.set_vexpand(true);

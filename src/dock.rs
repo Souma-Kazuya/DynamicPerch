@@ -2,7 +2,6 @@
 
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::process::Command;
 use std::rc::Rc;
 
 use chrono::Local;
@@ -145,19 +144,17 @@ impl DockHandle {
 
                 let exec = pin.exec.clone();
                 btn.connect_clicked(move |_| {
-                    let _ = Command::new("sh").args(["-c", &format!("nohup {exec} >/dev/null 2>&1 &")]).spawn();
+                    crate::kept::spawn_desktop_exec(&exec, None);
                 });
 
                 // Drop a file on a dock app to open it there
                 let drop = gtk4::DropTarget::new(gio::File::static_type(), gdk::DragAction::COPY);
                 let exec_d = pin.exec.clone();
                 drop.connect_drop(move |_, val, _, _| {
-                    if let Ok(file) = val.get::<gio::File>() {
-                        if let Some(path) = file.path() {
-                            let cmd = format!("nohup {exec_d} {:?} >/dev/null 2>&1 &", path);
-                            let _ = Command::new("sh").args(["-c", &cmd]).spawn();
-                            return true;
-                        }
+                    if let Ok(file) = val.get::<gio::File>()
+                        && let Some(path) = file.path()
+                    {
+                        return crate::kept::spawn_desktop_exec(&exec_d, Some(&path));
                     }
                     false
                 });
@@ -251,14 +248,7 @@ fn resolve_pin(desktop_id: &str) -> Option<DockPin> {
                     match k.trim() {
                         "Name" if name.is_none() => name = Some(v.trim().to_string()),
                         "Exec" if exec.is_none() => {
-                            exec = Some(
-                                v.replace("%u", "")
-                                    .replace("%U", "")
-                                    .replace("%f", "")
-                                    .replace("%F", "")
-                                    .trim()
-                                    .to_string(),
-                            );
+                            exec = Some(v.trim().to_string());
                         }
                         "Icon" if icon.is_empty() => icon = v.trim().to_string(),
                         _ => {}

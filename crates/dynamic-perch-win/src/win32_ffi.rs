@@ -86,6 +86,7 @@ pub const CF_UNICODETEXT: UINT = 13;
 pub const GMEM_MOVEABLE: UINT = 0x0002;
 pub const TH32CS_SNAPPROCESS: DWORD = 0x0000_0002;
 pub const PROCESS_TERMINATE: DWORD = 0x0001;
+pub const PROCESS_QUERY_LIMITED_INFORMATION: DWORD = 0x1000;
 pub const SRCCOPY: DWORD = 0x00CC_0020;
 
 #[repr(C)]
@@ -247,6 +248,12 @@ unsafe extern "system" {
     pub fn Process32NextW(hSnapshot: HANDLE, lppe: *mut PROCESSENTRY32W) -> BOOL;
     pub fn CloseHandle(hObject: HANDLE) -> BOOL;
     pub fn OpenProcess(dwDesiredAccess: DWORD, bInheritHandle: BOOL, dwProcessId: DWORD) -> HANDLE;
+    pub fn QueryFullProcessImageNameW(
+        hProcess: HANDLE,
+        dwFlags: DWORD,
+        lpExeName: *mut u16,
+        lpdwSize: *mut DWORD,
+    ) -> BOOL;
     pub fn TerminateProcess(hProcess: HANDLE, uExitCode: UINT) -> BOOL;
     pub fn GlobalAlloc(uFlags: UINT, dwBytes: usize) -> HANDLE;
     pub fn GlobalLock(hMem: HANDLE) -> *mut c_void;
@@ -351,6 +358,14 @@ unsafe extern "system" {
 #[link(name = "shell32")]
 unsafe extern "system" {
     pub fn Shell_NotifyIconW(dwMessage: DWORD, lpData: *const NOTIFYICONDATAW) -> BOOL;
+    pub fn ShellExecuteW(
+        hwnd: HWND,
+        lpOperation: *const u16,
+        lpFile: *const u16,
+        lpParameters: *const u16,
+        lpDirectory: *const u16,
+        nShowCmd: i32,
+    ) -> HINSTANCE;
 }
 
 #[link(name = "gdiplus")]

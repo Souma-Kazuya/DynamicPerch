@@ -207,7 +207,7 @@ impl WinIslandState {
                         },
                         Instant::now(),
                     ));
-                } else {
+                } else if self.agent_queue.len() < 32 {
                     self.cfg.island.paused = false;
                     self.agent_queue.push_back(req);
                     self.set_expanded(true);
@@ -220,6 +220,7 @@ impl WinIslandState {
             }
             WinAppEvent::ConfigUpdated(new_cfg) => {
                 self.cfg = *new_cfg;
+                self.panels.hub.set_auth_token(self.cfg.phone_bridge.companion_token.clone());
                 self.tab_ids = enabled_tabs(&self.cfg);
                 if self.active_tab >= self.tab_ids.len() {
                     self.active_tab = 0;
@@ -335,7 +336,7 @@ impl WinIslandState {
             Action::SearchLaunch(idx) => {
                 if let Some(app) = self.panels.apps.get(*idx) {
                     #[cfg(windows)]
-                    let _ = std::process::Command::new("cmd").args(["/C", "start", "", &app.path]).spawn();
+                    crate::platform_win::shell_open_path(&app.path);
                     let _ = &app.path;
                     self.set_expanded(false);
                 }

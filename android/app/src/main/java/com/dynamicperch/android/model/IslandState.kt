@@ -55,6 +55,7 @@ data class IslandUiState(
     val torchOn: Boolean = false,
     val pcHost: String = "",
     val pcPort: Int = DEFAULT_COMPANION_PORT,
+    val pcToken: String = "",
     val pcConnected: Boolean = false,
     val pcStatus: String = "Not connected",
 )
@@ -119,7 +120,8 @@ object IslandStore {
     fun setMedia(media: MediaUi) = _state.update { it.copy(media = media) }
     fun setRecentCalls(list: List<WireRecentCall>) = _state.update { it.copy(recentCalls = list) }
     fun setTorch(on: Boolean) = _state.update { it.copy(torchOn = on) }
-    fun setPcConfig(host: String, port: Int) = _state.update { it.copy(pcHost = host, pcPort = port) }
+    fun setPcConfig(host: String, port: Int, token: String = _state.value.pcToken) =
+        _state.update { it.copy(pcHost = host, pcPort = port, pcToken = token) }
     fun setPcStatus(connected: Boolean, status: String) =
         _state.update { it.copy(pcConnected = connected, pcStatus = status) }
 

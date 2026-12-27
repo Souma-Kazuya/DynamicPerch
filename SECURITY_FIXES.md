@@ -1,0 +1,27 @@
+# Security Audit & Remediation Plan (`dynamicperch-linux`)
+
+This document tracks the security vulnerabilities and privilege/system-access loopholes identified during the code review across the Linux GTK4 app (`src/`), shared core (`crates/dynamic-perch-core/`), Windows app (`crates/dynamic-perch-win/`), and Android companion (`android/`), along with the implemented fixes.
+
+---
+
+## Summary Matrix
+
+| ID | Severity | Area | Root Cause / Loophole | Remediation |
+| :--- | :--- | :--- | :--- | :--- |
+| **SEC-01** | **Critical** | Notification Focus Helper (`src/app.rs`, `src/panels/notifications.rs`) | `focus_app_window` interpolates D-Bus `app_name` inside `sh -c "..."` (`hint.replace('"', "")` does not block `$()` / backticks). | Remove `sh -c`; invoke `kdotool`, `hyprctl`, and `wmctrl` directly via `Command::new(...).args([...])` with sanitized single-line hints. |
+| **SEC-02** | **Critical** | Dock & Search Launcher (`src/dock.rs`, `src/panels/search.rs`) | `.desktop` `Exec=` strings and dropped file paths (`{:?}`) are passed to `sh -c`, enabling shell metacharacter / `$()` RCE. | Parse freedesktop `.desktop` `Exec` tokens with a dedicated parser (handling quoting & field codes) and spawn binaries directly without `sh -c`. |
+| **SEC-03** | **Critical** | AI Agent IPC & Hooks (`src/agent_ipc.rs`, `crates/dynamic-perch-win/src/agent_ipc.rs`, `src/app.rs`) | Linux `--hook` silently fails open (`exit 0`) when daemon is unreachable; `is_approved_choice` defaults `idx == 0` to `true`; Windows TCP `127.0.0.1:47471` is unauthenticated; Linux `/tmp` fallback lacks `0700`/`0600` & `SO_PEERCRED`; unbounded `read_line` & `agent_queue`. | Fail closed (`exit 2` + deny JSON) on unreachable daemon; require explicit allowlist keywords in `is_approved_choice`; enforce `SO_PEERCRED` + `0700`/`0600` socket dir on Linux; add per-user token auth on Windows IPC; cap IPC frames (64 KiB) and `agent_queue` (32 items). |
+| **SEC-04** | **High** | LAN Companion Bridge (`crates/dynamic-perch-core/src/bridge_proto.rs`, `src/phone_bridge.rs`, `crates/dynamic-perch-win/src/platform_win.rs`, `android/`) | `0.0.0.0:47470` accepts unauthenticated plaintext TCP; `Hello` overwrites existing `device_id` sessions; `ClipboardSync` overwrites desktop/phone clipboard; Android auto-dials (`ACTION_CALL`) and leaks call logs without pairing. | Auto-generate a per-install pairing token (`PhoneBridgeCfg::companion_token`) checked via constant-time comparison on `Hello`; reject pre-auth frames & `device_id` hijacking; bound frame sizes (256 KiB); bound/gate `ClipboardSync`; restrict Android `ACTION_CALL` from remote MMI/USSD strings (`*`/`#`) and add pairing token support. |
+| **SEC-05** | **High** | Auto-Updater Integrity (`src/updater.rs`, `crates/dynamic-perch-win/src/updater.rs`, `crates/dynamic-perch-core/src/config.rs`) | `auto_install_updates` defaults to `true`, skips verification if `SHA256SUMS.txt` is missing/unreachable, and `verify_file_sha256` / `verify_sha256_win` return `true` if `sha256sum`/`powershell` fails to spawn. | Implement in-process SHA-256 verification in `dynamic-perch-core`; fail closed if `SHA256SUMS.txt` is missing, unreadable, unmatched, or mismatched; restrict download URLs to `https://` on trusted GitHub hosts. |
+| **SEC-06** | **High** | Windows Launchers & PowerShell Quoting (`crates/dynamic-perch-win/src/panels.rs`, `state.rs`, `platform_win.rs`) | `cmd /C start "" <url_or_path>` exposes `cmd.exe` metacharacter/scheme abuse; `capture_screen_to_disk` interpolates path into single-quoted PowerShell without escaping `'`. | Replace `cmd /C start` with `ShellExecuteW` (`open`) after scheme/file validation; pass screenshot output path to PowerShell via `DP_SHOT_PATH` env var. |
+| **SEC-07** | **Medium** | PDF Preview Temp File Race (`src/preview.rs`) | Writes `/tmp/dp-preview-1.png` at a predictable shared path, vulnerable to symlink/TOCTOU attacks. | Render previews into a private `0700` cache directory under `kept::data_dir()` using a per-PID prefix. |
+| **SEC-08** | **Medium** | Process Kill & Screenshot Shell (`src/panels/taskmgr.rs`, `crates/dynamic-perch-win/src/platform_win.rs`, `src/panels/tools.rs`, `src/phone_bridge.rs`) | `TaskKill` sends `SIGTERM` / `TerminateProcess` without PID bounds (`<= 1`) or start-time/identity checks against PID reuse; `take_screenshot` uses `sh -c`; `CommandBridge` passes unsanitized control chars in `DP_CALL_*`. | Guard `pid > 1` (Linux) / `> 4` (Windows) and verify process start time / image before killing; remove `sh -c` from `take_screenshot`; strip `\0\r\n` from `DP_CALL_*` env vars. |
+| **SEC-09** | **Medium** | Android Manifest & Exported Receiver (`android/.../AndroidManifest.xml`, `CallStateReceiver.kt`) | `CallStateReceiver.registerDynamic` uses `RECEIVER_EXPORTED` (allowing local app spoofing of `PHONE_STATE`); `allowBackup="true"` exposes saved bridge preferences. | Switch dynamic receiver registration to `RECEIVER_NOT_EXPORTED` and set `android:allowBackup="false"`. |
+
+---
+
+## Verification Checklist
+
+- [x] `cargo test --workspace`: passed (`dynamic-perch`: 49 passed; `dynamic-perch-core`: 14 passed; `dynamic-perch-win`: 4 passed; 0 failed)
+- [x] `cargo clippy --workspace --all-targets`: passed with 0 errors (note: `#[cfg(windows)]`-gated paths in `crates/dynamic-perch-win` were not compiled on the Linux host)
+- [ ] Android Gradle unit tests (`./gradlew testDebugUnitTest`): skipped — `gradle` / executable `gradlew` not present on this host

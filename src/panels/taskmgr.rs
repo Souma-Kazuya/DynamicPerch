@@ -60,7 +60,7 @@ fn read_mem() -> (f32, f32) {
     (used_gb, total_gb)
 }
 
-fn read_proc_times() -> HashMap<i32, (String, u64, f32)> {
+fn read_proc_times() -> HashMap<i32, (String, u64, u64, f32)> {
     let mut map = HashMap::new();
     let Ok(entries) = std::fs::read_dir("/proc") else { return map };
     for entry in entries.flatten() {
@@ -76,11 +76,19 @@ fn read_proc_times() -> HashMap<i32, (String, u64, f32)> {
         }
         let utime: u64 = rest[11].parse().unwrap_or(0);
         let stime: u64 = rest[12].parse().unwrap_or(0);
+        let start_time: u64 = rest[19].parse().unwrap_or(0);
         let rss_pages: f32 = rest[21].parse().unwrap_or(0.0);
         let mem_mb = (rss_pages * 4096.0) / 1_048_576.0;
-        map.insert(pid, (name, utime + stime, mem_mb));
+        map.insert(pid, (name, utime + stime, start_time, mem_mb));
     }
     map
+}
+
+fn read_pid_start_time(pid: i32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let rparen = stat.rfind(')')?;
+    let rest: Vec<&str> = stat[rparen + 2..].split_whitespace().collect();
+    rest.get(19)?.parse().ok()
 }
 
 fn sample_proc() -> SystemStats {
@@ -98,11 +106,11 @@ fn sample_proc() -> SystemStats {
 
     let mut procs: Vec<ProcessInfo> = p2
         .into_iter()
-        .map(|(pid, (name, time2, mem_mb))| {
+        .map(|(pid, (name, time2, start_time, mem_mb))| {
             let time1 = p1.get(&pid).map(|x| x.1).unwrap_or(time2);
             let dp = time2.saturating_sub(time1) as f32;
             let pct = (dp / dt * 100.0 * cpus).clamp(0.0, 100.0 * cpus);
-            ProcessInfo { pid, name, cpu_pct: pct, mem_mb }
+            ProcessInfo { pid, start_time, name, cpu_pct: pct, mem_mb }
         })
         .collect();
 
@@ -185,8 +193,19 @@ impl Panel for TaskMgrPanel {
                 true
             }
             Action::TaskKill(pid) => {
-                unsafe {
-                    libc::kill(*pid, libc::SIGTERM);
+                if *pid > 1 {
+                    let expected_start = self
+                        .stats
+                        .as_ref()
+                        .and_then(|st| st.procs.iter().find(|p| p.pid == *pid))
+                        .map(|p| p.start_time);
+                    let start_matches = expected_start
+                        .is_some_and(|exp| exp != 0 && read_pid_start_time(*pid) == Some(exp));
+                    if start_matches {
+                        unsafe {
+                            libc::kill(*pid, libc::SIGTERM);
+                        }
+                    }
                 }
                 Self::poll_once(ctx.tx);
                 true

@@ -6,7 +6,7 @@ use chrono::{Local, TimeZone};
 use gtk4::gdk;
 use serde::{Deserialize, Serialize};
 
-use crate::call::{CallSignal, EndReason};
+use crate::call::{CallSignal, EndReason, HfpCallState};
 use crate::events::{AppEvent, EventSender};
 use crate::kept;
 use crate::layout::RectF;
@@ -47,7 +47,32 @@ impl CallsPanel {
     }
 
     fn save(&self) {
+        #[cfg(not(test))]
         kept::save_json("calls.json", &self.calls);
+    }
+
+    fn record_signal_call(&mut self, device_id: &str, contact_name: &str, number: &str, direction: CallDirection) {
+        let caller = if !contact_name.is_empty() {
+            contact_name.to_string()
+        } else if !number.is_empty() {
+            number.to_string()
+        } else if direction == CallDirection::Outgoing {
+            "Outgoing call".into()
+        } else {
+            "Incoming call".into()
+        };
+        let num = if !number.is_empty() {
+            number.to_string()
+        } else {
+            caller.clone()
+        };
+        self.record_call(RecentCall {
+            name: caller,
+            number: num,
+            direction,
+            timestamp: Local::now().timestamp(),
+            device_id: device_id.to_string(),
+        });
     }
 
     pub fn record_call(&mut self, mut entry: RecentCall) {
@@ -412,27 +437,26 @@ impl Panel for CallsPanel {
                     number,
                     ..
                 } => {
-                    let caller = if !contact_name.is_empty() {
-                        contact_name.clone()
-                    } else if !number.is_empty() {
-                        number.clone()
-                    } else {
-                        "Incoming call".into()
-                    };
-                    let num = if !number.is_empty() {
-                        number.clone()
-                    } else {
-                        caller.clone()
-                    };
-                    self.record_call(RecentCall {
-                        name: caller,
-                        number: num,
-                        direction: CallDirection::Incoming,
-                        timestamp: Local::now().timestamp(),
-                        device_id: device_id.clone(),
-                    });
+                    self.record_signal_call(device_id, contact_name, number, CallDirection::Incoming);
                     true
                 }
+                CallSignal::HfpCallState {
+                    device_id,
+                    state,
+                    caller_name,
+                    number,
+                    ..
+                } => match state {
+                    HfpCallState::Incoming | HfpCallState::Waiting => {
+                        self.record_signal_call(device_id, caller_name, number, CallDirection::Incoming);
+                        true
+                    }
+                    HfpCallState::Dialing => {
+                        self.record_signal_call(device_id, caller_name, number, CallDirection::Outgoing);
+                        true
+                    }
+                    _ => false,
+                },
                 CallSignal::Ended { reason: EndReason::Missed, .. } => {
                     if let Some(first) = self.calls.first_mut() {
                         if first.direction == CallDirection::Incoming {
@@ -503,5 +527,56 @@ mod tests {
         assert_eq!(parsed[0].direction, CallDirection::Missed);
         assert_eq!(parsed[1].name, "12345");
         assert_eq!(parsed[1].direction, CallDirection::Outgoing);
+    }
+
+    #[test]
+    fn records_bluetooth_hfp_incoming_and_dialing_calls() {
+        let mut panel = CallsPanel {
+            calls: Vec::new(),
+            dial_input: String::new(),
+            status: String::new(),
+        };
+        let (tx, _rx) = crate::events::EventSender::new();
+        let cfg = crate::config::Config::default();
+        let call_state = crate::call::CallState::Idle;
+        let mut ctx = crate::panels::Ctx {
+            cfg: &cfg,
+            tx: &tx,
+            hover: None,
+            call: &call_state,
+        };
+
+        panel.on_event(
+            &AppEvent::CallSignal(CallSignal::HfpCallState {
+                bus: crate::call::HfpBusKind::PipeWireSession,
+                call_path: "/org/pipewire/Telephony/ag1/call1".into(),
+                device_id: "7C:F0:E5:F7:49:28".into(),
+                device_name: "OnePlus Nord CE5".into(),
+                state: crate::call::HfpCallState::Incoming,
+                caller_name: "Alice".into(),
+                number: "+15550101".into(),
+            }),
+            &mut ctx,
+        );
+        assert_eq!(panel.calls.len(), 1);
+        assert_eq!(panel.calls[0].name, "Alice");
+        assert_eq!(panel.calls[0].number, "+15550101");
+        assert_eq!(panel.calls[0].direction, CallDirection::Incoming);
+
+        panel.on_event(
+            &AppEvent::CallSignal(CallSignal::HfpCallState {
+                bus: crate::call::HfpBusKind::PipeWireSession,
+                call_path: "/org/pipewire/Telephony/ag1/call2".into(),
+                device_id: "7C:F0:E5:F7:49:28".into(),
+                device_name: "OnePlus Nord CE5".into(),
+                state: crate::call::HfpCallState::Dialing,
+                caller_name: "".into(),
+                number: "+15550999".into(),
+            }),
+            &mut ctx,
+        );
+        assert_eq!(panel.calls.len(), 2);
+        assert_eq!(panel.calls[0].direction, CallDirection::Outgoing);
+        assert_eq!(panel.calls[0].number, "+15550999");
     }
 }

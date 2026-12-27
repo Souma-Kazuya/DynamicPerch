@@ -3,7 +3,7 @@
 
 #![allow(dead_code)]
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Command, Output, Stdio};
@@ -17,10 +17,12 @@ use dynamic_perch_core::bridge_proto::{
 
 use crate::call::{
     AdbCallSnapshot, AdbCallState, CallInfo, CallNotifKind, CallSignal,
-    CallSource, DbusMonitorEvent, DbusMonitorParser, EndReason, KdeNotificationProps,
+    CallSource, DbusMonitorEvent, DbusMonitorParser, EndReason, HfpBusKind, HfpCallInfo,
+    HfpCallState, HfpDbusParser, HfpMonitorEvent, KdeNotificationProps,
     classify_call_notification, match_hangup_action, match_pickup_action,
     parse_adb_telephony_state, parse_gvariant_bool, parse_gvariant_notification_props,
-    parse_gvariant_string, parse_gvariant_string_list,
+    parse_gvariant_string, parse_gvariant_string_list, parse_hfp_get_calls,
+    parse_hfp_get_modems, parse_hfp_managed_objects,
 };
 use crate::config::PhoneBridgeCfg;
 use crate::events::{AppEvent, EventSender};
@@ -191,10 +193,17 @@ impl NotifyCorrelationCache {
             let ns = normalize_corr(&item.summary);
             let nb = normalize_corr(&item.body);
 
-            let title_match = !nt.is_empty() && !ns.is_empty() && (ns.contains(&nt) || nt.contains(&ns));
-            let body_match = nx.is_empty() || nb.is_empty() || nb.contains(&nx) || nx.contains(&nb);
+            let title_match =
+                !nt.is_empty() && !ns.is_empty() && (ns.contains(&nt) || nt.contains(&ns));
+            let body_match = match (nx.is_empty(), nb.is_empty()) {
+                (true, true) => true,
+                (false, false) => nb.contains(&nx) || nx.contains(&nb),
+                _ => false,
+            };
             let ticker_match = !nk.is_empty()
-                && ((!ns.is_empty() && nk.contains(&ns)) || (!nb.is_empty() && nk.contains(&nb)));
+                && !ns.is_empty()
+                && nk.contains(&ns)
+                && (nb.is_empty() || nk.contains(&nb));
 
             if (title_match && body_match) || ticker_match {
                 return item.actions.clone();
@@ -824,14 +833,15 @@ impl CommandBridge {
     }
 
     fn run_custom(&self, cmd_str: &str, call: &CallInfo) -> Result<(), BridgeError> {
+        use dynamic_perch_core::config::sanitize_env_value;
         let state_str = if call.connected_at.is_some() { "active" } else { "incoming" };
         let out = run_with_timeout(
             Command::new("sh")
                 .args(["-c", cmd_str])
-                .env("DP_CALL_DEVICE_ID", &call.device_id)
-                .env("DP_CALL_DEVICE_NAME", &call.device_name)
-                .env("DP_CALL_CALLER", &call.caller_name)
-                .env("DP_CALL_NUMBER", &call.number)
+                .env("DP_CALL_DEVICE_ID", sanitize_env_value(&call.device_id))
+                .env("DP_CALL_DEVICE_NAME", sanitize_env_value(&call.device_name))
+                .env("DP_CALL_CALLER", sanitize_env_value(&call.caller_name))
+                .env("DP_CALL_NUMBER", sanitize_env_value(&call.number))
                 .env("DP_CALL_STATE", state_str),
             BRIDGE_CMD_TIMEOUT,
         )?;
@@ -881,12 +891,473 @@ impl PhoneBridge for CommandBridge {
 }
 
 // ============================================================================
+// Bluetooth HFP Bridge (org.pipewire.Telephony + org.ofono)
+// ============================================================================
+
+pub fn select_hfp_target_call(
+    calls: &[HfpCallInfo],
+    modem_addresses: &HashMap<String, String>,
+    device_id: &str,
+    number: &str,
+    incoming_only: bool,
+) -> Option<HfpCallInfo> {
+    let candidates: Vec<&HfpCallInfo> = calls
+        .iter()
+        .filter(|c| c.state != HfpCallState::Disconnected)
+        .filter(|c| {
+            if incoming_only {
+                matches!(c.state, HfpCallState::Incoming | HfpCallState::Waiting)
+            } else {
+                true
+            }
+        })
+        .collect();
+    if candidates.is_empty() {
+        return None;
+    }
+
+    let clean_num = number.trim();
+    if !clean_num.is_empty() {
+        if let Some(hit) = candidates.iter().find(|c| c.line_id.trim() == clean_num) {
+            return Some((*hit).clone());
+        }
+    }
+    if !device_id.is_empty() {
+        if let Some(hit) = candidates.iter().find(|c| {
+            modem_addresses
+                .get(&c.modem_path)
+                .is_some_and(|addr| addr.eq_ignore_ascii_case(device_id))
+        }) {
+            return Some((*hit).clone());
+        }
+    }
+    if candidates.len() == 1 {
+        return Some(candidates[0].clone());
+    }
+    candidates.first().map(|c| (*c).clone())
+}
+
+pub fn map_hfp_dbus_error(err: &str) -> BridgeError {
+    let trimmed = err.trim();
+    let low = trimmed.to_lowercase();
+    if low.contains("unknownobject")
+        || low.contains("unknown object")
+        || low.contains("no such object")
+        || low.contains("invalidstate")
+    {
+        BridgeError::ActionUnavailable(trimmed.to_string())
+    } else if low.contains("serviceunknown")
+        || low.contains("namehasnoowner")
+        || low.contains("not connected")
+        || low.contains("not reachable")
+    {
+        BridgeError::DeviceUnreachable(trimmed.to_string())
+    } else {
+        BridgeError::CommandFailed(if trimmed.is_empty() {
+            "bluetooth HFP command failed".into()
+        } else {
+            trimmed.to_string()
+        })
+    }
+}
+
+#[derive(Default)]
+pub struct BluetoothHfpBridge {
+    modem_addresses: Mutex<HashMap<String, String>>,
+    device_names: Mutex<HashMap<String, String>>,
+    call_states: Mutex<HashMap<String, HfpCallState>>,
+}
+
+impl BluetoothHfpBridge {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn record_call_state(&self, call_path: &str, state: HfpCallState) {
+        if let Ok(mut guard) = self.call_states.lock() {
+            if state == HfpCallState::Disconnected {
+                guard.remove(call_path);
+            } else {
+                guard.insert(call_path.to_string(), state);
+            }
+        }
+    }
+
+    pub fn cached_call_state(&self, call_path: &str) -> Option<HfpCallState> {
+        self.call_states
+            .lock()
+            .ok()
+            .and_then(|g| g.get(call_path).copied())
+    }
+
+    pub fn clear_call_state(&self, call_path: &str) {
+        if let Ok(mut guard) = self.call_states.lock() {
+            guard.remove(call_path);
+        }
+    }
+
+    fn bus_flag(bus: HfpBusKind) -> &'static str {
+        match bus {
+            HfpBusKind::PipeWireSession => "--session",
+            HfpBusKind::OfonoSystem => "--system",
+        }
+    }
+
+    fn bus_dest(bus: HfpBusKind) -> &'static str {
+        match bus {
+            HfpBusKind::PipeWireSession => "org.pipewire.Telephony",
+            HfpBusKind::OfonoSystem => "org.ofono",
+        }
+    }
+
+    fn call_ifaces(bus: HfpBusKind) -> &'static [&'static str] {
+        match bus {
+            HfpBusKind::PipeWireSession => &[
+                "org.pipewire.Telephony.Call1",
+                "org.ofono.VoiceCall",
+            ],
+            HfpBusKind::OfonoSystem => &["org.ofono.VoiceCall"],
+        }
+    }
+
+    pub fn record_modem_address(&self, modem_path: &str, address: &str) {
+        if modem_path.is_empty() || address.is_empty() {
+            return;
+        }
+        if let Ok(mut guard) = self.modem_addresses.lock() {
+            guard.insert(modem_path.to_string(), address.to_string());
+        }
+    }
+
+    pub fn modem_address(&self, modem_path: &str) -> String {
+        self.modem_addresses
+            .lock()
+            .ok()
+            .and_then(|g| g.get(modem_path).cloned())
+            .unwrap_or_default()
+    }
+
+    pub fn resolve_device_identity(&self, modem_path: &str) -> (String, String) {
+        let mut mac = self.modem_address(modem_path);
+        if mac.is_empty() && modem_path.starts_with("/org/pipewire/Telephony/") {
+            if let Ok(out) = run_with_timeout(
+                Command::new("gdbus").args([
+                    "call",
+                    "--session",
+                    "--dest",
+                    "org.pipewire.Telephony",
+                    "--object-path",
+                    modem_path,
+                    "--method",
+                    "org.freedesktop.DBus.Properties.Get",
+                    "org.pipewire.Telephony.AudioGateway1",
+                    "Address",
+                ]),
+                BRIDGE_CMD_TIMEOUT,
+            ) {
+                if out.status.success() {
+                    if let Some(addr) = parse_gvariant_string(&String::from_utf8_lossy(&out.stdout)) {
+                        if !addr.is_empty() {
+                            self.record_modem_address(modem_path, &addr);
+                            mac = addr;
+                        }
+                    }
+                }
+            }
+        }
+        if mac.is_empty() {
+            return (modem_path.to_string(), "Bluetooth Phone".to_string());
+        }
+        if let Ok(guard) = self.device_names.lock() {
+            if let Some(name) = guard.get(&mac) {
+                return (mac, name.clone());
+            }
+        }
+        let dev_path = format!("/org/bluez/hci0/dev_{}", mac.replace(':', "_"));
+        let name = run_with_timeout(
+            Command::new("gdbus").args([
+                "call",
+                "--system",
+                "--dest",
+                "org.bluez",
+                "--object-path",
+                &dev_path,
+                "--method",
+                "org.freedesktop.DBus.Properties.Get",
+                "org.bluez.Device1",
+                "Alias",
+            ]),
+            BRIDGE_CMD_TIMEOUT,
+        )
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| parse_gvariant_string(&String::from_utf8_lossy(&o.stdout)))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| mac.clone());
+
+        if let Ok(mut guard) = self.device_names.lock() {
+            guard.insert(mac.clone(), name.clone());
+        }
+        (mac, name)
+    }
+
+    pub fn query_snapshot(
+        &self,
+        bus: HfpBusKind,
+    ) -> Result<(HashMap<String, String>, Vec<HfpCallInfo>), BridgeError> {
+        match bus {
+            HfpBusKind::PipeWireSession => {
+                let out = run_with_timeout(
+                    Command::new("gdbus").args([
+                        "call",
+                        "--session",
+                        "--dest",
+                        "org.pipewire.Telephony",
+                        "--object-path",
+                        "/org/pipewire/Telephony",
+                        "--method",
+                        "org.freedesktop.DBus.ObjectManager.GetManagedObjects",
+                    ]),
+                    BRIDGE_CMD_TIMEOUT,
+                )?;
+                if !out.status.success() {
+                    return Err(map_hfp_dbus_error(&String::from_utf8_lossy(&out.stderr)));
+                }
+                let (addrs, calls) = parse_hfp_managed_objects(&String::from_utf8_lossy(&out.stdout));
+                for (m, a) in &addrs {
+                    self.record_modem_address(m, a);
+                }
+                Ok((addrs, calls))
+            }
+            HfpBusKind::OfonoSystem => {
+                let out = run_with_timeout(
+                    Command::new("gdbus").args([
+                        "call",
+                        "--system",
+                        "--dest",
+                        "org.ofono",
+                        "--object-path",
+                        "/",
+                        "--method",
+                        "org.ofono.Manager.GetModems",
+                    ]),
+                    BRIDGE_CMD_TIMEOUT,
+                )?;
+                if !out.status.success() {
+                    return Err(map_hfp_dbus_error(&String::from_utf8_lossy(&out.stderr)));
+                }
+                let modems = parse_hfp_get_modems(&String::from_utf8_lossy(&out.stdout));
+                let mut calls = Vec::new();
+                for modem in modems {
+                    if let Ok(c_out) = run_with_timeout(
+                        Command::new("gdbus").args([
+                            "call",
+                            "--system",
+                            "--dest",
+                            "org.ofono",
+                            "--object-path",
+                            &modem,
+                            "--method",
+                            "org.ofono.VoiceCallManager.GetCalls",
+                        ]),
+                        BRIDGE_CMD_TIMEOUT,
+                    ) {
+                        if c_out.status.success() {
+                            calls.extend(parse_hfp_get_calls(
+                                &modem,
+                                &String::from_utf8_lossy(&c_out.stdout),
+                            ));
+                        }
+                    }
+                }
+                Ok((HashMap::new(), calls))
+            }
+        }
+    }
+
+    fn resolve_target(
+        &self,
+        call: &CallInfo,
+        incoming_only: bool,
+    ) -> Result<(HfpBusKind, HfpCallInfo), BridgeError> {
+        if let (Some(bus), Some(path)) = (call.hfp_bus, call.hfp_call_path.as_ref()) {
+            let modem_path = path.rsplit_once('/').map(|(p, _)| p).unwrap_or("").to_string();
+            return Ok((
+                bus,
+                HfpCallInfo {
+                    call_path: path.clone(),
+                    modem_path,
+                    state: if call.connected_at.is_some() {
+                        HfpCallState::Active
+                    } else {
+                        HfpCallState::Incoming
+                    },
+                    line_id: call.number.clone(),
+                    name: call.caller_name.clone(),
+                },
+            ));
+        }
+
+        let mut last_err = None;
+        for bus in [HfpBusKind::PipeWireSession, HfpBusKind::OfonoSystem] {
+            match self.query_snapshot(bus) {
+                Ok((addrs, calls)) => {
+                    if let Some(found) = select_hfp_target_call(
+                        &calls,
+                        &addrs,
+                        &call.device_id,
+                        &call.number,
+                        incoming_only,
+                    ) {
+                        return Ok((bus, found));
+                    }
+                }
+                Err(e) => last_err = Some(e),
+            }
+        }
+
+        Err(last_err.unwrap_or_else(|| {
+            BridgeError::ActionUnavailable("no active Bluetooth HFP call".into())
+        }))
+    }
+
+    fn invoke_call_method(
+        &self,
+        bus: HfpBusKind,
+        call_path: &str,
+        method: &str,
+    ) -> Result<(), BridgeError> {
+        let mut last_err = None;
+        for iface in Self::call_ifaces(bus) {
+            let full_method = format!("{iface}.{method}");
+            let out = run_with_timeout(
+                Command::new("gdbus").args([
+                    "call",
+                    Self::bus_flag(bus),
+                    "--dest",
+                    Self::bus_dest(bus),
+                    "--object-path",
+                    call_path,
+                    "--method",
+                    &full_method,
+                ]),
+                BRIDGE_CMD_TIMEOUT,
+            )?;
+            if out.status.success() {
+                return Ok(());
+            }
+            let err_str = String::from_utf8_lossy(&out.stderr);
+            let mapped = map_hfp_dbus_error(&err_str);
+            let low = err_str.to_lowercase();
+            // Try fallback interface only if this interface/method wasn't recognized.
+            if low.contains("unknowninterface") || low.contains("unknownmethod") {
+                last_err = Some(mapped);
+                continue;
+            }
+            return Err(mapped);
+        }
+        Err(last_err.unwrap_or_else(|| {
+            BridgeError::ActionUnavailable(format!("HFP {method} unavailable"))
+        }))
+    }
+
+    fn invoke_hangup_all(&self, bus: HfpBusKind, modem_path: &str) -> Result<(), BridgeError> {
+        if modem_path.is_empty() {
+            return Err(BridgeError::ActionUnavailable("no HFP modem path".into()));
+        }
+        let ifaces: &[&str] = match bus {
+            HfpBusKind::PipeWireSession => &[
+                "org.pipewire.Telephony.AudioGateway1",
+                "org.ofono.VoiceCallManager",
+            ],
+            HfpBusKind::OfonoSystem => &["org.ofono.VoiceCallManager"],
+        };
+        let mut last_err = None;
+        for iface in ifaces {
+            let full_method = format!("{iface}.HangupAll");
+            let out = run_with_timeout(
+                Command::new("gdbus").args([
+                    "call",
+                    Self::bus_flag(bus),
+                    "--dest",
+                    Self::bus_dest(bus),
+                    "--object-path",
+                    modem_path,
+                    "--method",
+                    &full_method,
+                ]),
+                BRIDGE_CMD_TIMEOUT,
+            )?;
+            if out.status.success() {
+                return Ok(());
+            }
+            last_err = Some(map_hfp_dbus_error(&String::from_utf8_lossy(&out.stderr)));
+        }
+        Err(last_err.unwrap_or_else(|| BridgeError::ActionUnavailable("HangupAll unavailable".into())))
+    }
+}
+
+impl PhoneBridge for BluetoothHfpBridge {
+    fn pick_up(&self, call: &CallInfo) -> Result<(), BridgeError> {
+        let (bus, target) = self.resolve_target(call, true)?;
+        self.invoke_call_method(bus, &target.call_path, "Answer")
+    }
+
+    fn hang_up(&self, call: &CallInfo) -> Result<(), BridgeError> {
+        let (bus, target) = self.resolve_target(call, false)?;
+        match self.invoke_call_method(bus, &target.call_path, "Hangup") {
+            Ok(()) => Ok(()),
+            Err(e) if e.is_not_found() => self.invoke_hangup_all(bus, &target.modem_path).or(Err(e)),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn reconcile(&self, call: &CallInfo) -> Option<CallSignal> {
+        if call.source != CallSource::BluetoothHfp && call.hfp_call_path.is_none() {
+            return None;
+        }
+        let bus = call.hfp_bus.unwrap_or(HfpBusKind::PipeWireSession);
+        let call_path = call.hfp_call_path.as_ref()?;
+        let (_, calls) = self.query_snapshot(bus).ok()?;
+        let Some(found) = calls.into_iter().find(|c| &c.call_path == call_path) else {
+            return Some(CallSignal::HfpCallRemoved {
+                call_path: call_path.clone(),
+            });
+        };
+        if found.state == HfpCallState::Disconnected {
+            return Some(CallSignal::HfpCallRemoved {
+                call_path: call_path.clone(),
+            });
+        }
+        if call.connected_at.is_none()
+            && matches!(
+                found.state,
+                HfpCallState::Active | HfpCallState::Dialing | HfpCallState::Alerting | HfpCallState::Held
+            )
+        {
+            let (dev_id, dev_name) = self.resolve_device_identity(&found.modem_path);
+            return Some(CallSignal::HfpCallState {
+                bus,
+                call_path: found.call_path,
+                device_id: dev_id,
+                device_name: dev_name,
+                state: found.state,
+                caller_name: found.name,
+                number: found.line_id,
+            });
+        }
+        None
+    }
+}
+
+// ============================================================================
 // Composite Phone Bridge
 // ============================================================================
 
 pub struct CompositePhoneBridge {
     cfg: Arc<RwLock<PhoneBridgeCfg>>,
     notify_cache: Arc<Mutex<NotifyCorrelationCache>>,
+    hfp: BluetoothHfpBridge,
     kde: KdeConnectBridge,
     adb: AdbBridge,
     cmd: CommandBridge,
@@ -896,12 +1367,14 @@ impl CompositePhoneBridge {
     pub fn new(initial_cfg: PhoneBridgeCfg) -> Self {
         let cfg = Arc::new(RwLock::new(initial_cfg));
         let notify_cache = Arc::new(Mutex::new(NotifyCorrelationCache::new()));
+        let hfp = BluetoothHfpBridge::new();
         let kde = KdeConnectBridge::new(cfg.clone(), notify_cache.clone());
         let adb = AdbBridge::new();
         let cmd = CommandBridge::new(cfg.clone());
         Self {
             cfg,
             notify_cache,
+            hfp,
             kde,
             adb,
             cmd,
@@ -934,6 +1407,18 @@ impl PhoneBridge for CompositePhoneBridge {
             match self.cmd.pick_up(call) {
                 Ok(()) => return Ok(()),
                 Err(e) => return Err(e),
+            }
+        }
+
+        if call.source == CallSource::BluetoothHfp || call.hfp_call_path.is_some() {
+            match self.hfp.pick_up(call) {
+                Ok(()) => return Ok(()),
+                Err(hfp_err) => {
+                    if call.notif_public_id.is_some() && self.kde.pick_up(call).is_ok() {
+                        return Ok(());
+                    }
+                    return Err(hfp_err);
+                }
             }
         }
 
@@ -972,6 +1457,9 @@ impl PhoneBridge for CompositePhoneBridge {
         match self.kde.pick_up(call) {
             Ok(()) => Ok(()),
             Err(kde_err) => {
+                if self.hfp.pick_up(call).is_ok() {
+                    return Ok(());
+                }
                 if call.adb_tracked || !kde_err.is_disconnected() {
                     if let Some(snap) = self.adb.query_state() {
                         if snap.state == AdbCallState::Ringing && self.adb.pick_up(call).is_ok() {
@@ -994,6 +1482,18 @@ impl PhoneBridge for CompositePhoneBridge {
             match self.cmd.hang_up(call) {
                 Ok(()) => return Ok(()),
                 Err(e) => return Err(e),
+            }
+        }
+
+        if call.source == CallSource::BluetoothHfp || call.hfp_call_path.is_some() {
+            match self.hfp.hang_up(call) {
+                Ok(()) => return Ok(()),
+                Err(hfp_err) => {
+                    if call.notif_public_id.is_some() && self.kde.hang_up(call).is_ok() {
+                        return Ok(());
+                    }
+                    return Err(hfp_err);
+                }
             }
         }
 
@@ -1032,6 +1532,9 @@ impl PhoneBridge for CompositePhoneBridge {
         match self.kde.hang_up(call) {
             Ok(()) => Ok(()),
             Err(kde_err) => {
+                if self.hfp.hang_up(call).is_ok() {
+                    return Ok(());
+                }
                 if call.adb_tracked || !kde_err.is_disconnected() {
                     if let Some(snap) = self.adb.query_state() {
                         if snap.state != AdbCallState::Idle && self.adb.hang_up(call).is_ok() {
@@ -1048,6 +1551,9 @@ impl PhoneBridge for CompositePhoneBridge {
         let cfg = self.config_snapshot();
         if !cfg.enabled {
             return None;
+        }
+        if let Some(sig) = self.hfp.reconcile(call) {
+            return Some(sig);
         }
         if let Some(sig) = self.kde.reconcile(call) {
             return Some(sig);
@@ -1067,9 +1573,12 @@ pub fn start_call_monitor(tx: EventSender, bridge: Arc<CompositePhoneBridge>) {
 
     // 0. Dynamic Perch Android Companion Bridge TCP listener
     {
-        let port = bridge.config_snapshot().companion_port;
+        let snap = bridge.config_snapshot();
+        let port = snap.companion_port;
         let hub = global_companion_hub().clone();
+        hub.set_auth_token(snap.companion_token);
         let hub_for_cb = hub.clone();
+        let bridge_for_cb = bridge.clone();
         let tx_c = tx.clone();
         hub.start_listener(port, move |peer_id, env| match env {
             BridgeEnvelope::Hello { device_name, .. } => {
@@ -1176,7 +1685,10 @@ pub fn start_call_monitor(tx: EventSender, bridge: Arc<CompositePhoneBridge>) {
                 }));
             }
             BridgeEnvelope::ClipboardSync { text, .. } => {
-                if !text.is_empty() {
+                if bridge_for_cb.config_snapshot().allow_remote_clipboard
+                    && !text.is_empty()
+                    && text.len() <= 64 * 1024
+                {
                     tx_c.send(AppEvent::ClipboardText(text));
                 }
             }
@@ -1224,7 +1736,11 @@ pub fn start_call_monitor(tx: EventSender, bridge: Arc<CompositePhoneBridge>) {
         });
     }
 
-    // 2. Optional ADB polling thread when `prefer_adb` is enabled
+    // 2. Bluetooth HFP Telephony monitor threads (PipeWire session + oFono system)
+    spawn_hfp_monitor_loop(HfpBusKind::PipeWireSession, tx.clone(), bridge.clone());
+    spawn_hfp_monitor_loop(HfpBusKind::OfonoSystem, tx.clone(), bridge.clone());
+
+    // 3. Optional ADB polling thread when `prefer_adb` is enabled
     {
         let tx = tx;
         let bridge = bridge;
@@ -1282,6 +1798,136 @@ pub fn start_call_monitor(tx: EventSender, bridge: Arc<CompositePhoneBridge>) {
                 }
             }
         });
+    }
+}
+
+fn spawn_hfp_monitor_loop(
+    bus: HfpBusKind,
+    tx: EventSender,
+    bridge: Arc<CompositePhoneBridge>,
+) {
+    let (bus_flag, sender_name) = match bus {
+        HfpBusKind::PipeWireSession => ("--session", "org.pipewire.Telephony"),
+        HfpBusKind::OfonoSystem => ("--system", "org.ofono"),
+    };
+    let sender_rule = format!("type='signal',sender='{sender_name}'");
+    let owner_rule = format!(
+        "type='signal',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='{sender_name}'"
+    );
+
+    std::thread::spawn(move || {
+        loop {
+            if bridge.config_snapshot().enabled {
+                sync_hfp_snapshot(bus, &tx, &bridge);
+            }
+
+            let spawn_res = Command::new("dbus-monitor")
+                .args([bus_flag, &sender_rule, &owner_rule])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn();
+
+            let Ok(mut child) = spawn_res else {
+                std::thread::sleep(Duration::from_secs(2));
+                continue;
+            };
+
+            if let Some(stdout) = child.stdout.take() {
+                let reader = BufReader::new(stdout);
+                let mut parser = HfpDbusParser::new();
+                for line in reader.lines().map_while(Result::ok) {
+                    if let Some(ev) = parser.feed_line(&line) {
+                        handle_hfp_monitor_event(bus, ev, &tx, &bridge);
+                    }
+                }
+            }
+
+            let _ = child.kill();
+            let _ = child.wait();
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    });
+}
+
+fn sync_hfp_snapshot(
+    bus: HfpBusKind,
+    tx: &EventSender,
+    bridge: &CompositePhoneBridge,
+) {
+    if !bridge.config_snapshot().enabled {
+        return;
+    }
+    let Ok((_, calls)) = bridge.hfp.query_snapshot(bus) else {
+        return;
+    };
+    for call in calls {
+        if call.state == HfpCallState::Disconnected {
+            continue;
+        }
+        bridge.hfp.record_call_state(&call.call_path, call.state);
+        let (device_id, device_name) = bridge.hfp.resolve_device_identity(&call.modem_path);
+        tx.send(AppEvent::CallSignal(CallSignal::HfpCallState {
+            bus,
+            call_path: call.call_path,
+            device_id,
+            device_name,
+            state: call.state,
+            caller_name: call.name,
+            number: call.line_id,
+        }));
+    }
+}
+
+pub fn handle_hfp_monitor_event(
+    bus: HfpBusKind,
+    ev: HfpMonitorEvent,
+    tx: &EventSender,
+    bridge: &CompositePhoneBridge,
+) {
+    if !bridge.config_snapshot().enabled {
+        return;
+    }
+    match ev {
+        HfpMonitorEvent::ModemAddress { modem_path, address } => {
+            bridge.hfp.record_modem_address(&modem_path, &address);
+        }
+        HfpMonitorEvent::CallUpdated {
+            call_path,
+            modem_path,
+            state,
+            line_id,
+            name,
+        } => {
+            let effective_state = match state {
+                Some(st) => {
+                    bridge.hfp.record_call_state(&call_path, st);
+                    st
+                }
+                None => match bridge.hfp.cached_call_state(&call_path) {
+                    Some(st) => st,
+                    None => return,
+                },
+            };
+            let (device_id, device_name) = bridge.hfp.resolve_device_identity(&modem_path);
+            tx.send(AppEvent::CallSignal(CallSignal::HfpCallState {
+                bus,
+                call_path,
+                device_id,
+                device_name,
+                state: effective_state,
+                caller_name: name,
+                number: line_id,
+            }));
+        }
+        HfpMonitorEvent::CallRemoved { call_path } => {
+            bridge.hfp.clear_call_state(&call_path);
+            tx.send(AppEvent::CallSignal(CallSignal::HfpCallRemoved {
+                call_path,
+            }));
+        }
+        HfpMonitorEvent::ServiceOwnerAppeared => {
+            sync_hfp_snapshot(bus, tx, bridge);
+        }
     }
 }
 
@@ -1349,8 +1995,15 @@ fn handle_dbus_monitor_event(
             actions,
         } => {
             if app_name.eq_ignore_ascii_case("KDE Connect") {
-                let has_call_action =
-                    match_pickup_action(&actions).is_some() || match_hangup_action(&actions).is_some();
+                let has_explicit_call_action = match_pickup_action(&actions).is_some()
+                    || actions.iter().any(|a| {
+                        let low = a.trim().to_lowercase();
+                        low.contains("decline")
+                            || low.contains("reject")
+                            || low.contains("hang up")
+                            || low.contains("hangup")
+                            || low.contains("end call")
+                    });
                 let looks_call = classify_call_notification(
                     &app_name,
                     &summary,
@@ -1359,7 +2012,7 @@ fn handle_dbus_monitor_event(
                     &cfg.dialer_apps,
                 )
                 .is_some();
-                if has_call_action || looks_call {
+                if has_explicit_call_action || looks_call {
                     if let Ok(mut cache) = bridge.notify_cache.lock() {
                         cache.insert(summary, body, actions, Instant::now());
                     }
@@ -1636,6 +2289,20 @@ mod tests {
             t0 + Duration::from_secs(16),
         );
         assert!(expired.is_empty());
+
+        // Empty-body entry must not wildcard-match a different notification with the same/similar title.
+        let mut strict_cache = NotifyCorrelationCache::new();
+        strict_cache.insert(
+            "LinkedIn".into(),
+            "".into(),
+            vec!["Accept".into(), "Ignore".into()],
+            t0,
+        );
+        assert!(
+            strict_cache
+                .match_for("LinkedIn", "New message from Bob", "", t0 + Duration::from_secs(1))
+                .is_empty()
+        );
     }
 
     #[test]
@@ -1896,5 +2563,122 @@ updates = false
         let tr = tracker.apply(sig);
         assert!(tr.cleared());
         assert!(tracker.state().is_idle());
+    }
+
+    #[test]
+    fn bluetooth_hfp_target_resolution_and_error_mapping() {
+        let calls = vec![HfpCallInfo {
+            call_path: "/org/pipewire/Telephony/ag1/call1".into(),
+            modem_path: "/org/pipewire/Telephony/ag1".into(),
+            state: crate::call::HfpCallState::Incoming,
+            line_id: "+15550101".into(),
+            name: "Alice".into(),
+        }];
+        let mut addrs = HashMap::new();
+        addrs.insert(
+            "/org/pipewire/Telephony/ag1".to_string(),
+            "7C:F0:E5:F7:49:28".to_string(),
+        );
+
+        let found = select_hfp_target_call(&calls, &addrs, "7C:F0:E5:F7:49:28", "+15550101", true);
+        assert_eq!(
+            found.as_ref().map(|c| c.call_path.as_str()),
+            Some("/org/pipewire/Telephony/ag1/call1")
+        );
+
+        assert!(map_hfp_dbus_error("GDBus.Error:org.freedesktop.DBus.Error.UnknownObject: No such object").is_not_found());
+        assert!(map_hfp_dbus_error("GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name org.pipewire.Telephony was not provided").is_disconnected());
+        assert_eq!(
+            map_hfp_dbus_error("GDBus.Error:org.pipewire.Telephony.Error.Failed: Command failed"),
+            BridgeError::CommandFailed("GDBus.Error:org.pipewire.Telephony.Error.Failed: Command failed".into())
+        );
+    }
+
+    #[test]
+    fn hfp_monitor_event_pipeline_emits_and_enriches_without_state() {
+        let (tx, rx) = EventSender::new();
+        let bridge = CompositePhoneBridge::new(PhoneBridgeCfg::default());
+
+        handle_hfp_monitor_event(
+            HfpBusKind::PipeWireSession,
+            HfpMonitorEvent::ModemAddress {
+                modem_path: "/org/pipewire/Telephony/ag1".into(),
+                address: "7C:F0:E5:F7:49:28".into(),
+            },
+            &tx,
+            &bridge,
+        );
+        handle_hfp_monitor_event(
+            HfpBusKind::PipeWireSession,
+            HfpMonitorEvent::CallUpdated {
+                call_path: "/org/pipewire/Telephony/ag1/call1".into(),
+                modem_path: "/org/pipewire/Telephony/ag1".into(),
+                state: Some(HfpCallState::Incoming),
+                line_id: "+15550101".into(),
+                name: String::new(),
+            },
+            &tx,
+            &bridge,
+        );
+        // PropertyChanged("Name", "Alice") omits `state` (None) — should still emit enrichment using cached state!
+        handle_hfp_monitor_event(
+            HfpBusKind::PipeWireSession,
+            HfpMonitorEvent::CallUpdated {
+                call_path: "/org/pipewire/Telephony/ag1/call1".into(),
+                modem_path: "/org/pipewire/Telephony/ag1".into(),
+                state: None,
+                line_id: String::new(),
+                name: "Alice".into(),
+            },
+            &tx,
+            &bridge,
+        );
+        handle_hfp_monitor_event(
+            HfpBusKind::PipeWireSession,
+            HfpMonitorEvent::CallUpdated {
+                call_path: "/org/pipewire/Telephony/ag1/call1".into(),
+                modem_path: "/org/pipewire/Telephony/ag1".into(),
+                state: Some(HfpCallState::Active),
+                line_id: String::new(),
+                name: String::new(),
+            },
+            &tx,
+            &bridge,
+        );
+        handle_hfp_monitor_event(
+            HfpBusKind::PipeWireSession,
+            HfpMonitorEvent::CallRemoved {
+                call_path: "/org/pipewire/Telephony/ag1/call1".into(),
+            },
+            &tx,
+            &bridge,
+        );
+
+        let mut signals = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            if let AppEvent::CallSignal(sig) = ev {
+                signals.push(sig);
+            }
+        }
+        assert_eq!(signals.len(), 4);
+        assert!(matches!(
+            &signals[0],
+            CallSignal::HfpCallState { state: HfpCallState::Incoming, number, .. }
+            if number == "+15550101"
+        ));
+        assert!(matches!(
+            &signals[1],
+            CallSignal::HfpCallState { state: HfpCallState::Incoming, caller_name, .. }
+            if caller_name == "Alice"
+        ));
+        assert!(matches!(
+            &signals[2],
+            CallSignal::HfpCallState { state: HfpCallState::Active, .. }
+        ));
+        assert!(matches!(
+            &signals[3],
+            CallSignal::HfpCallRemoved { call_path }
+            if call_path == "/org/pipewire/Telephony/ag1/call1"
+        ));
     }
 }

@@ -20,6 +20,8 @@ class CallStateReceiver : BroadcastReceiver() {
                 context,
                 receiver,
                 filter,
+                "android.permission.MODIFY_PHONE_STATE",
+                null,
                 ContextCompat.RECEIVER_EXPORTED,
             )
             syncCurrentState(context)

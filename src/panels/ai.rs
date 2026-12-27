@@ -1,7 +1,6 @@
 //! AI launcher panel: one-click open in default browser via `xdg-open`.
 
-use std::process::Command;
-
+use crate::kept;
 use crate::layout::RectF;
 use crate::panels::{Ctx, Panel, PanelId};
 use crate::ui::hit::{Action, HitRegion};
@@ -63,7 +62,7 @@ impl Panel for AiPanel {
     fn on_action(&mut self, a: &Action, ctx: &mut Ctx) -> bool {
         if let Action::OpenAi(idx) = a {
             if let Some(link) = ctx.cfg.ai.get(*idx) {
-                let _ = Command::new("xdg-open").arg(&link.url).spawn();
+                kept::open_http_url(&link.url);
             }
             return true;
         }

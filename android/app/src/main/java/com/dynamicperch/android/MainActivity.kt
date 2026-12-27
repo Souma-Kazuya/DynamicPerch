@@ -71,6 +71,7 @@ private fun DynamicPerchDashboard(activity: ComponentActivity) {
     val pal = paletteFor(ui.theme)
     var hostInput by remember(ui.pcHost) { mutableStateOf(ui.pcHost) }
     var portInput by remember(ui.pcPort) { mutableStateOf(ui.pcPort.toString()) }
+    var tokenInput by remember(ui.pcToken) { mutableStateOf(ui.pcToken) }
 
     val permsLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -223,11 +224,18 @@ private fun DynamicPerchDashboard(activity: ComponentActivity) {
                     modifier = Modifier.weight(0.45f),
                 )
             }
+            OutlinedTextField(
+                value = tokenInput,
+                onValueChange = { tokenInput = it },
+                label = { Text("Pairing Token (from PC config.toml)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(
                     onClick = {
                         val p = portInput.toIntOrNull() ?: DEFAULT_COMPANION_PORT
-                        BridgeCoordinator.connect(activity, hostInput, p)
+                        BridgeCoordinator.connect(activity, hostInput, p, tokenInput)
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = pal.ok, contentColor = Color.Black),
                 ) {

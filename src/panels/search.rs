@@ -1,7 +1,6 @@
 //! Search panel: `.desktop` apps, user files, settings, and last 10 opened items (`search.json`).
 
 use std::path::PathBuf;
-use std::process::Command;
 
 use gtk4::gdk;
 use serde::{Deserialize, Serialize};
@@ -120,7 +119,7 @@ impl SearchPanel {
         self.save_recent(item.clone());
         match item.kind {
             ItemKind::App { exec } => {
-                let _ = Command::new("sh").args(["-c", &format!("nohup {exec} >/dev/null 2>&1 &")]).spawn();
+                kept::spawn_desktop_exec(&exec, None);
             }
             ItemKind::File { path } => {
                 let target = if open_folder {
@@ -128,7 +127,7 @@ impl SearchPanel {
                 } else {
                     path
                 };
-                let _ = Command::new("xdg-open").arg(target).spawn();
+                kept::open_local_path(&target);
             }
             ItemKind::Settings => {
                 ctx.tx.send(AppEvent::OpenSettings);
@@ -159,15 +158,7 @@ fn parse_desktop(path: &PathBuf) -> Option<SearchItem> {
             match k.trim() {
                 "Name" if name.is_none() => name = Some(v.trim().to_string()),
                 "Exec" if exec.is_none() => {
-                    let clean = v
-                        .replace("%u", "")
-                        .replace("%U", "")
-                        .replace("%f", "")
-                        .replace("%F", "")
-                        .replace("%i", "")
-                        .replace("%c", "")
-                        .replace("%k", "");
-                    exec = Some(clean.trim().to_string());
+                    exec = Some(v.trim().to_string());
                 }
                 "Comment" if comment.is_empty() => comment = v.trim().to_string(),
                 "NoDisplay" | "Hidden" if v.trim().eq_ignore_ascii_case("true") => nodisplay = true,
@@ -275,9 +266,17 @@ impl Panel for SearchPanel {
                 false
             }
             Action::SearchWeb => {
-                let q = self.query.trim().replace(' ', "+");
+                let q: String = self.query
+                    .trim()
+                    .bytes()
+                    .map(|b| match b {
+                        b' ' => "+".to_string(),
+                        b if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.') => (b as char).to_string(),
+                        b => format!("%{b:02X}"),
+                    })
+                    .collect();
                 let url = format!("https://www.google.com/search?q={q}");
-                let _ = Command::new("xdg-open").arg(url).spawn();
+                kept::open_http_url(&url);
                 self.query.clear();
                 true
             }

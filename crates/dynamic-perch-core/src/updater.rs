@@ -34,11 +34,23 @@ pub fn find_expected_sha256(sums_txt: &str, asset_name: &str) -> Option<String> 
         let mut parts = line.split_whitespace();
         let hash = parts.next()?;
         let name = parts.next()?.trim_start_matches('*');
-        if name == asset_name && hash.len() == 64 {
+        if name == asset_name && hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit()) {
             return Some(hash.to_lowercase());
         }
     }
     None
+}
+
+/// Restricts update and checksum downloads to HTTPS endpoints on GitHub release hosts.
+pub fn is_trusted_release_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    matches!(
+        host,
+        "github.com" | "objects.githubusercontent.com" | "release-assets.githubusercontent.com"
+    )
 }
 
 #[cfg(test)]

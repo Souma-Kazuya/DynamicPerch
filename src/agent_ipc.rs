@@ -40,22 +40,65 @@ pub struct PendingAgentRequest {
     pub focus_hint: Option<String>,
 }
 
+const MAX_AGENT_IPC_BYTES: u64 = 64 * 1024;
+
 pub fn socket_path() -> PathBuf {
     if let Some(rt) = std::env::var_os("XDG_RUNTIME_DIR") {
         return PathBuf::from(rt).join("dynamic-perch-agent.sock");
     }
     let uid = unsafe { libc::geteuid() };
-    PathBuf::from(format!("/tmp/dynamic-perch-agent-{uid}.sock"))
+    let dir = PathBuf::from(format!("/tmp/dynamic-perch-{uid}"));
+    ensure_private_socket_dir(&dir, uid);
+    dir.join("agent.sock")
+}
+
+fn ensure_private_socket_dir(dir: &std::path::Path, expected_uid: libc::uid_t) {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let _ = std::fs::create_dir_all(dir);
+    if let Ok(meta) = std::fs::symlink_metadata(dir)
+        && meta.is_dir()
+        && !meta.file_type().is_symlink()
+        && meta.uid() == expected_uid
+    {
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+}
+
+fn peer_matches_current_euid(stream: &UnixStream) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::io::AsRawFd;
+        let mut cred = libc::ucred { pid: 0, uid: u32::MAX, gid: u32::MAX };
+        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        let rc = unsafe {
+            libc::getsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                (&mut cred as *mut libc::ucred).cast(),
+                &mut len,
+            )
+        };
+        let my_uid = unsafe { libc::geteuid() };
+        rc == 0 && len as usize == std::mem::size_of::<libc::ucred>() && cred.uid == my_uid
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = stream;
+        true
+    }
 }
 
 pub fn start_server(tx: EventSender) {
     std::thread::spawn(move || {
+        use std::os::unix::fs::PermissionsExt;
         let path = socket_path();
         let _ = std::fs::remove_file(&path);
         let Ok(listener) = UnixListener::bind(&path) else {
             eprintln!("dynamic-perch: failed to bind agent socket {}", path.display());
             return;
         };
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
         for stream in listener.incoming().flatten() {
             let tx = tx.clone();
             std::thread::spawn(move || handle_client(stream, tx));
@@ -64,8 +107,11 @@ pub fn start_server(tx: EventSender) {
 }
 
 fn handle_client(mut stream: UnixStream, tx: EventSender) {
+    if !peer_matches_current_euid(&stream) {
+        return;
+    }
     let Ok(cloned) = stream.try_clone() else { return };
-    let mut reader = BufReader::new(cloned);
+    let mut reader = BufReader::new(cloned.take(MAX_AGENT_IPC_BYTES));
     let mut line = String::new();
     if reader.read_line(&mut line).is_err() {
         return;
@@ -175,11 +221,14 @@ pub fn run_hook_cli(args: &[String]) -> i32 {
     let val: Value = serde_json::from_str(raw.trim()).unwrap_or_else(|_| json!({}));
 
     let wire = parse_hook_payload(&kind, &val);
-    let reply = match ask_daemon(wire, None) {
+    let reply = match ask_daemon(wire, Some(300)) {
         Ok(r) => r,
         Err(_) => {
-            // Fail open cleanly if notch daemon isn't running so the agent falls back to its own prompt
-            return 0;
+            // Fail closed when the daemon is unreachable so hooks cannot silently bypass gates.
+            let deny = format_hook_reply(&kind, false, "Dynamic Perch daemon unreachable");
+            println!("{deny}");
+            eprintln!("dynamic-perch: daemon unreachable; failing closed");
+            return 2;
         }
     };
 
@@ -383,12 +432,21 @@ fn ensure_hook_entry(doc: &mut Value, path: &[&str], entry: Value, marker: &str)
     }
 }
 
-pub fn is_approved_choice(idx: usize, choice: &str) -> bool {
-    let lower = choice.to_lowercase();
-    if matches!(lower.as_str(), "deny" | "reject" | "no" | "cancel" | "abort" | "decline" | "block" | "dismiss") {
+pub fn is_approved_choice(_idx: usize, choice: &str) -> bool {
+    let lower = choice.trim().to_lowercase();
+    if lower.is_empty() {
         return false;
     }
-    idx == 0 || matches!(lower.as_str(), "allow" | "approve" | "yes" | "confirm" | "ok" | "accept")
+    let has_deny = ["deny", "reject", "no", "cancel", "abort", "decline", "block", "dismiss", "skip"]
+        .iter()
+        .any(|k| lower == *k || lower.split_whitespace().any(|w| w == *k));
+    if has_deny {
+        return false;
+    }
+    matches!(
+        lower.as_str(),
+        "allow" | "approve" | "yes" | "confirm" | "ok" | "accept" | "continue" | "focus app"
+    )
 }
 
 pub fn to_notice(prompt: &AgentPromptWire) -> PopupKind {
@@ -411,8 +469,11 @@ mod tests {
     fn classifies_approval_choices_correctly() {
         assert!(is_approved_choice(0, "Allow"));
         assert!(is_approved_choice(1, "Approve"));
+        assert!(is_approved_choice(0, "Focus App"));
         assert!(!is_approved_choice(1, "Deny"));
         assert!(!is_approved_choice(0, "Cancel"));
+        assert!(!is_approved_choice(0, "Block Command"));
+        assert!(!is_approved_choice(0, "Unknown Action"));
     }
 
     #[test]

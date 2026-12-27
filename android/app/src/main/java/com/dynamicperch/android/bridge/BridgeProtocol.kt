@@ -42,6 +42,7 @@ object BridgeCodec {
         deviceName: String,
         battery: Int?,
         charging: Boolean,
+        authToken: String = "",
     ): String = JSONObject().apply {
         put("type", "hello")
         put("device_id", deviceId)
@@ -50,6 +51,7 @@ object BridgeCodec {
         put("version", "0.5.0")
         if (battery != null) put("battery", battery) else put("battery", JSONObject.NULL)
         put("charging", charging)
+        if (authToken.isNotEmpty()) put("auth_token", authToken)
     }.toString()
 
     fun encodeCallState(
@@ -158,6 +160,7 @@ class BridgeClient(
         port: Int,
         deviceId: String,
         deviceName: String,
+        authToken: String = "",
         batteryProvider: () -> Pair<Int?, Boolean>,
     ) {
         disconnect()
@@ -178,7 +181,7 @@ class BridgeClient(
                     writer = bw
 
                     val (bat, chg) = batteryProvider()
-                    sendRaw(BridgeCodec.encodeHello(deviceId, deviceName, bat, chg))
+                    sendRaw(BridgeCodec.encodeHello(deviceId, deviceName, bat, chg, authToken))
                     onStatus(true, "Connected to $cleanHost:$port")
 
                     while (isActive) {

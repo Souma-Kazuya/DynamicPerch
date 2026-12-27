@@ -13,6 +13,7 @@ object BridgeCoordinator {
     private const val PREFS = "dynamic_perch_prefs"
     private const val KEY_HOST = "pc_host"
     private const val KEY_PORT = "pc_port"
+    private const val KEY_TOKEN = "pc_token"
 
     private var client: BridgeClient? = null
     private var appCtx: Context? = null
@@ -24,7 +25,8 @@ object BridgeCoordinator {
         val sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val savedHost = sp.getString(KEY_HOST, "").orEmpty()
         val savedPort = sp.getInt(KEY_PORT, DEFAULT_COMPANION_PORT)
-        IslandStore.setPcConfig(savedHost, savedPort)
+        val savedToken = sp.getString(KEY_TOKEN, "").orEmpty()
+        IslandStore.setPcConfig(savedHost, savedPort, savedToken)
 
         client = BridgeClient(
             onStatus = { connected, status ->
@@ -37,7 +39,7 @@ object BridgeCoordinator {
         )
 
         if (savedHost.isNotBlank()) {
-            connect(ctx, savedHost, savedPort)
+            connect(ctx, savedHost, savedPort, savedToken)
         }
     }
 
@@ -50,19 +52,22 @@ object BridgeCoordinator {
 
     fun deviceName(): String = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
 
-    fun connect(context: Context, host: String, port: Int) {
+    fun connect(context: Context, host: String, port: Int, token: String = IslandStore.state.value.pcToken) {
         init(context)
         val ctx = context.applicationContext
+        val cleanToken = token.trim()
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString(KEY_HOST, host.trim())
             .putInt(KEY_PORT, port)
+            .putString(KEY_TOKEN, cleanToken)
             .apply()
-        IslandStore.setPcConfig(host.trim(), port)
+        IslandStore.setPcConfig(host.trim(), port, cleanToken)
         client?.connect(
             host = host,
             port = port,
             deviceId = deviceId(ctx),
             deviceName = deviceName(),
+            authToken = cleanToken,
             batteryProvider = { PhoneActions.batteryInfo(ctx) },
         )
     }
@@ -135,7 +140,7 @@ object BridgeCoordinator {
             is BridgeIncoming.RingPhone -> PhoneActions.ringPhone(ctx)
             is BridgeIncoming.NotificationClearAll -> IslandStore.clearNotifications()
             is BridgeIncoming.ClipboardSync -> {
-                if (msg.text.isNotEmpty()) {
+                if (msg.text.isNotEmpty() && msg.text.length <= 64 * 1024) {
                     PhoneActions.setClipboardText(ctx, msg.text)
                 }
             }
