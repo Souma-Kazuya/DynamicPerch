@@ -85,12 +85,46 @@ pub enum Idle {
 pub enum ThemePreset {
     #[default]
     LiquidGlass,
+    DynamicGlass,
     Cyberpunk,
     Crimson,
     Midnight,
     Forest,
     Amber,
     Custom,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize, Serialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum MotionPreset {
+    Bouncy,
+    #[default]
+    Smooth,
+    Quick,
+    None,
+}
+
+impl MotionPreset {
+    /// Returns `(stiffness, damping)` matching Notchie's spring table.
+    pub fn spring_params(self) -> (f32, f32) {
+        match self {
+            MotionPreset::Bouncy => (300.0, 22.0),
+            MotionPreset::Smooth => (230.0, 29.0),
+            MotionPreset::Quick => (720.0, 50.0),
+            MotionPreset::None => (0.0, 0.0),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize, Serialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum FaceStyle {
+    None,
+    #[default]
+    Notchie,
+    Cat,
+    Bunny,
+    Eyes,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize, Serialize, Default)]
@@ -121,6 +155,7 @@ pub struct GeneralCfg {
     pub calendar_alert_10m: bool,
     pub screentime_enabled: bool,
     pub clipboard_watcher: bool,
+    pub gemini_api_key: String,
 }
 
 impl Default for GeneralCfg {
@@ -132,6 +167,7 @@ impl Default for GeneralCfg {
             calendar_alert_10m: true,
             screentime_enabled: true,
             clipboard_watcher: true,
+            gemini_api_key: String::new(),
         }
     }
 }
@@ -183,6 +219,12 @@ pub struct IslandCfg {
     pub slim_h: f32,
     pub solid: bool,
     pub paused: bool,
+    pub motion: MotionPreset,
+    pub face: FaceStyle,
+    pub tab_colors: bool,
+    pub peek_enabled: bool,
+    pub auto_tuck: bool,
+    pub privacy_mode: bool,
 }
 
 impl Default for IslandCfg {
@@ -203,6 +245,12 @@ impl Default for IslandCfg {
             slim_h: 4.0,
             solid: false,
             paused: false,
+            motion: MotionPreset::Smooth,
+            face: FaceStyle::Notchie,
+            tab_colors: true,
+            peek_enabled: true,
+            auto_tuck: false,
+            privacy_mode: false,
         }
     }
 }
@@ -226,6 +274,18 @@ impl Theme {
     pub fn from_preset(preset: ThemePreset) -> Self {
         match preset {
             ThemePreset::LiquidGlass | ThemePreset::Custom => Self::default(),
+            ThemePreset::DynamicGlass => Self {
+                preset,
+                bg: Rgba(0x00, 0x00, 0x00, 0xF5),
+                surface: Rgba(0xFF, 0xFF, 0xFF, 0x16),
+                surface_hover: Rgba(0xFF, 0xFF, 0xFF, 0x28),
+                border: Rgba(0xFF, 0xFF, 0xFF, 0x44),
+                text: Rgba(0xF8, 0xFA, 0xFC, 0xFF),
+                muted: Rgba(0xB8, 0xC2, 0xD4, 0xFF),
+                accent: Rgba(0x7C, 0xC4, 0xFF, 0xFF),
+                ok: Rgba(0x4A, 0xDE, 0x80, 0xFF),
+                warn: Rgba(0xFB, 0xBF, 0x24, 0xFF),
+            },
             ThemePreset::Cyberpunk => Self {
                 preset,
                 bg: Rgba(0x0B, 0x0A, 0x10, 0xF2),

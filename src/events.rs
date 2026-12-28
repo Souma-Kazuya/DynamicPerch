@@ -115,6 +115,8 @@ pub enum AppEvent {
     OpenSettings,
     OpenSearch,
     TogglePause,
+    TogglePrivacy,
+    AiReply(Result<String, String>),
     StatusToast(String),
     #[allow(dead_code)]
     CallSignal(crate::call::CallSignal),

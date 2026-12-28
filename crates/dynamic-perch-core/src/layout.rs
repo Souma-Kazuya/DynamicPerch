@@ -1,6 +1,6 @@
 //! Pure cross-platform island geometry and damped spring physics.
 
-use crate::config::{IslandCfg, Shape};
+use crate::config::{IslandCfg, MotionPreset, Shape};
 
 /// Float rectangle in DIPs, relative to the island content.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -37,6 +37,7 @@ pub enum SizeClass {
     Slim,
     Idle,
     Collapsed,
+    Peek,
     Level,
     Popup,
     CallPopup,
@@ -46,10 +47,11 @@ pub enum SizeClass {
 
 #[allow(dead_code)]
 impl SizeClass {
-    pub const ALL: [SizeClass; 8] = [
+    pub const ALL: [SizeClass; 9] = [
         SizeClass::Slim,
         SizeClass::Idle,
         SizeClass::Collapsed,
+        SizeClass::Peek,
         SizeClass::Level,
         SizeClass::Popup,
         SizeClass::CallPopup,
@@ -58,6 +60,7 @@ impl SizeClass {
     ];
 }
 
+const PEEK_SIZE: (f32, f32) = (380.0, 96.0);
 const LEVEL_SIZE: (f32, f32) = (230.0, 38.0);
 const POPUP_SIZE: (f32, f32) = (380.0, 60.0);
 const CALL_POPUP_SIZE: (f32, f32) = (430.0, 68.0);
@@ -84,6 +87,10 @@ pub fn island_size_dip(cfg: &IslandCfg, size: SizeClass) -> (f32, f32) {
             IDLE_HEIGHT.min(cfg.collapsed_h),
         ),
         SizeClass::Collapsed => (cfg.collapsed_w, cfg.collapsed_h),
+        SizeClass::Peek => (
+            (PEEK_SIZE.0 + 2.0 * shoulder_dip(cfg, size)).min(cfg.expanded_w),
+            PEEK_SIZE.1,
+        ),
         SizeClass::Level | SizeClass::Popup => {
             let (w, h) = if size == SizeClass::Level { LEVEL_SIZE } else { POPUP_SIZE };
             ((w + 2.0 * shoulder_dip(cfg, size)).min(cfg.expanded_w), h)
@@ -109,7 +116,7 @@ pub fn corner_radius(cfg: &IslandCfg, size: SizeClass) -> f32 {
         SizeClass::Slim | SizeClass::Idle | SizeClass::Collapsed | SizeClass::CallActive => {
             cfg.radius_collapsed
         }
-        SizeClass::Level | SizeClass::Popup | SizeClass::CallPopup | SizeClass::Expanded => {
+        SizeClass::Peek | SizeClass::Level | SizeClass::Popup | SizeClass::CallPopup | SizeClass::Expanded => {
             cfg.radius_expanded
         }
     };
@@ -137,13 +144,36 @@ impl Spring2D {
 
     /// Steps the spring towards `(target_w, target_h)`. Returns `true` if still animating.
     pub fn step(&mut self, target_w: f32, target_h: f32, dt_sec: f32) -> bool {
-        let dt = dt_sec.clamp(0.001, 0.05);
-        let omega = 18.0_f32;
-        let step_1d = |cur: &mut f32, vel: &mut f32, target: f32| {
-            let diff = target - *cur;
-            let accel = omega * omega * diff - 2.0 * omega * (*vel);
-            *vel += accel * dt;
-            *cur += (*vel) * dt;
+        self.step_with_motion(target_w, target_h, dt_sec, MotionPreset::Smooth)
+    }
+
+    /// Sub-stepped spring integration matching Notchie's `Springs` (height trails width slightly).
+    pub fn step_with_motion(
+        &mut self,
+        target_w: f32,
+        target_h: f32,
+        dt_sec: f32,
+        motion: MotionPreset,
+    ) -> bool {
+        let (stiff, damp) = motion.spring_params();
+        if stiff <= 0.0 {
+            let changed = (self.cur_w - target_w).abs() > 0.01 || (self.cur_h - target_h).abs() > 0.01;
+            self.cur_w = target_w;
+            self.cur_h = target_h;
+            self.vel_w = 0.0;
+            self.vel_h = 0.0;
+            return changed;
+        }
+        let dt_total = dt_sec.clamp(0.001, 0.07);
+        let substeps = (dt_total / 0.006).ceil().max(1.0) as usize;
+        let dt = dt_total / substeps as f32;
+
+        let step_1d = |cur: &mut f32, vel: &mut f32, target: f32, k: f32, c: f32| {
+            for _ in 0..substeps {
+                let accel = (target - *cur) * k - (*vel) * c;
+                *vel += accel * dt;
+                *cur += (*vel) * dt;
+            }
             if (target - *cur).abs() < 0.25 && vel.abs() < 0.5 {
                 *cur = target;
                 *vel = 0.0;
@@ -152,8 +182,15 @@ impl Spring2D {
                 true
             }
         };
-        let mw = step_1d(&mut self.cur_w, &mut self.vel_w, target_w);
-        let mh = step_1d(&mut self.cur_h, &mut self.vel_h, target_h);
+        let mw = step_1d(&mut self.cur_w, &mut self.vel_w, target_w, stiff, damp);
+        // Height trails width slightly (0.86x stiffness, 0.9x damping)
+        let mh = step_1d(
+            &mut self.cur_h,
+            &mut self.vel_h,
+            target_h,
+            stiff * 0.86,
+            damp * 0.9,
+        );
         mw || mh
     }
 }
@@ -185,7 +222,8 @@ mod tests {
 
     #[test]
     fn call_sizes_and_clamping() {
-        assert_eq!(SizeClass::ALL.len(), 8);
+        assert_eq!(SizeClass::ALL.len(), 9);
+        assert!(SizeClass::ALL.contains(&SizeClass::Peek));
         assert!(SizeClass::ALL.contains(&SizeClass::CallPopup));
         assert!(SizeClass::ALL.contains(&SizeClass::CallActive));
 

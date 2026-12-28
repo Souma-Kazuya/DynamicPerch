@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gtk4::prelude::*;
 
-use crate::config::{CalendarFeed, Config, DockEdge, Idle, Rgba, Shape, Theme, ThemePreset, save_config};
+use crate::config::{CalendarFeed, Config, DockEdge, FaceStyle, Idle, MotionPreset, Rgba, Shape, Theme, ThemePreset, save_config};
 use crate::events::{AppEvent, EventSender};
 use crate::kept;
 use crate::panels::PanelId;
@@ -107,6 +107,25 @@ pub fn open_settings_window(app: &gtk4::Application, initial: Config, tx: EventS
     loc_row.append(&loc_btn);
     gen_box.append(&loc_row);
 
+    let gem_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    gem_row.append(&gtk4::Label::new(Some("Gemini API key (inline Ask):")));
+    let gem_entry = gtk4::PasswordEntry::new();
+    gem_entry.set_text(&cfg.borrow().general.gemini_api_key);
+    gem_entry.set_hexpand(true);
+    let gem_btn = gtk4::Button::with_label("Save");
+    {
+        let cfg_g = cfg.clone();
+        let ap_g = apply.clone();
+        let ent = gem_entry.clone();
+        gem_btn.connect_clicked(move |_| {
+            cfg_g.borrow_mut().general.gemini_api_key = ent.text().trim().to_string();
+            ap_g();
+        });
+    }
+    gem_row.append(&gem_entry);
+    gem_row.append(&gem_btn);
+    gen_box.append(&gem_row);
+
     let hooks_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     let install_hooks_btn = gtk4::Button::with_label("Install AI Agent Hooks (Claude, Cursor, Gemini)");
     let remove_hooks_btn = gtk4::Button::with_label("Remove Hooks");
@@ -144,6 +163,7 @@ pub fn open_settings_window(app: &gtk4::Application, initial: Config, tx: EventS
     preset_flow.set_row_spacing(8);
     let presets = [
         ("Liquid Glass", ThemePreset::LiquidGlass),
+        ("Dynamic Glass", ThemePreset::DynamicGlass),
         ("Cyberpunk 2077", ThemePreset::Cyberpunk),
         ("Crimson", ThemePreset::Crimson),
         ("Midnight", ThemePreset::Midnight),
@@ -188,33 +208,167 @@ pub fn open_settings_window(app: &gtk4::Application, initial: Config, tx: EventS
         idle_row.append(&b);
     }
     app_box.append(&idle_row);
+
+    let motion_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    motion_row.append(&gtk4::Label::new(Some("Motion:")));
+    for (lbl, m) in [
+        ("Bouncy", MotionPreset::Bouncy),
+        ("Smooth", MotionPreset::Smooth),
+        ("Quick", MotionPreset::Quick),
+        ("None", MotionPreset::None),
+    ] {
+        let b = gtk4::Button::with_label(lbl);
+        let cfg_m = cfg.clone();
+        let ap_m = apply.clone();
+        b.connect_clicked(move |_| { cfg_m.borrow_mut().island.motion = m; ap_m(); });
+        motion_row.append(&b);
+    }
+    app_box.append(&motion_row);
+
+    let face_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    face_row.append(&gtk4::Label::new(Some("Notchie Face:")));
+    for (lbl, f) in [
+        ("Notchie", FaceStyle::Notchie),
+        ("Cat", FaceStyle::Cat),
+        ("Bunny", FaceStyle::Bunny),
+        ("Eyes", FaceStyle::Eyes),
+        ("Off", FaceStyle::None),
+    ] {
+        let b = gtk4::Button::with_label(lbl);
+        let cfg_f = cfg.clone();
+        let ap_f = apply.clone();
+        b.connect_clicked(move |_| { cfg_f.borrow_mut().island.face = f; ap_f(); });
+        face_row.append(&b);
+    }
+    app_box.append(&face_row);
+
+    let notchie_toggles = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+    for (lbl, init, setter) in [
+        (
+            "Per-tab accent colors & ambient glow",
+            cfg.borrow().island.tab_colors,
+            Box::new(|c: &mut Config, v: bool| c.island.tab_colors = v) as Box<dyn Fn(&mut Config, bool)>,
+        ),
+        (
+            "Scrollable Peek glance card on hover",
+            cfg.borrow().island.peek_enabled,
+            Box::new(|c: &mut Config, v: bool| c.island.peek_enabled = v),
+        ),
+        (
+            "Auto-hide to thin edge strip when idle",
+            cfg.borrow().island.auto_tuck,
+            Box::new(|c: &mut Config, v: bool| c.island.auto_tuck = v),
+        ),
+        (
+            "Privacy mode (hide titles & notifications)",
+            cfg.borrow().island.privacy_mode,
+            Box::new(|c: &mut Config, v: bool| c.island.privacy_mode = v),
+        ),
+    ] {
+        let cb = gtk4::CheckButton::with_label(lbl);
+        cb.set_active(init);
+        let cfg_c = cfg.clone();
+        let ap_c = apply.clone();
+        cb.connect_toggled(move |b| {
+            setter(&mut cfg_c.borrow_mut(), b.is_active());
+            ap_c();
+        });
+        notchie_toggles.append(&cb);
+    }
+    app_box.append(&notchie_toggles);
+
     notebook.append_page(&app_box, Some(&gtk4::Label::new(Some("Appearance"))));
 
-    // 3. Tabs (Enable / Disable every tab)
+    // 3. Tabs (Enable / Disable / Reorder every tab)
     let tabs_scroll = gtk4::ScrolledWindow::new();
     let tabs_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
     tabs_box.set_margin_all(16);
-    for pid in PanelId::ALL {
-        let name = pid.config_name().to_string();
-        let enabled = cfg.borrow().panels.iter().any(|p| p == &name);
-        let cb = gtk4::CheckButton::with_label(&format!("{}  {}", pid.icon(), pid.title()));
-        cb.set_active(enabled);
-        let cfg_t = cfg.clone();
-        let ap_t = apply.clone();
-        cb.connect_toggled(move |b| {
-            let mut c = cfg_t.borrow_mut();
-            if b.is_active() {
-                if !c.panels.contains(&name) {
-                    c.panels.push(name.clone());
+    let rebuild_tabs: std::rc::Rc<dyn Fn()> = {
+        let tabs_box = tabs_box.clone();
+        let cfg = cfg.clone();
+        let apply_rc: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(apply.clone());
+        std::rc::Rc::new(move || {
+            fn build_list(
+                tabs_box: &gtk4::Box,
+                cfg: &std::rc::Rc<std::cell::RefCell<Config>>,
+                apply: &std::rc::Rc<dyn Fn()>,
+            ) {
+                while let Some(ch) = tabs_box.first_child() {
+                    tabs_box.remove(&ch);
                 }
-            } else if c.panels.len() > 1 {
-                c.panels.retain(|x| x != &name);
+                let mut ordered: Vec<PanelId> = cfg
+                    .borrow()
+                    .panels
+                    .iter()
+                    .filter_map(|n| PanelId::ALL.iter().copied().find(|p| p.config_name() == n))
+                    .collect();
+                for pid in PanelId::ALL {
+                    if !ordered.contains(&pid) {
+                        ordered.push(pid);
+                    }
+                }
+                for pid in ordered {
+                    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+                    let name = pid.config_name().to_string();
+                    let enabled = cfg.borrow().panels.iter().any(|p| p == &name);
+                    let cb = gtk4::CheckButton::with_label(&format!("{}  {}", pid.icon(), pid.title()));
+                    cb.set_active(enabled);
+                    cb.set_hexpand(true);
+                    let cfg_t = cfg.clone();
+                    let ap_t = apply.clone();
+                    let name_c = name.clone();
+                    cb.connect_toggled(move |b| {
+                        let mut c = cfg_t.borrow_mut();
+                        if b.is_active() {
+                            if !c.panels.contains(&name_c) {
+                                c.panels.push(name_c.clone());
+                            }
+                        } else if c.panels.len() > 1 {
+                            c.panels.retain(|x| x != &name_c);
+                        }
+                        drop(c);
+                        ap_t();
+                    });
+                    row.append(&cb);
+
+                    if enabled {
+                        let up = gtk4::Button::with_label("↑");
+                        let dn = gtk4::Button::with_label("↓");
+                        for (btn, dir) in [(up, -1isize), (dn, 1isize)] {
+                            let cfg_m = cfg.clone();
+                            let ap_m = apply.clone();
+                            let tb = tabs_box.clone();
+                            let nm = name.clone();
+                            btn.connect_clicked(move |_| {
+                                let moved = {
+                                    let mut c = cfg_m.borrow_mut();
+                                    if let Some(i) = c.panels.iter().position(|x| x == &nm) {
+                                        let j = (i as isize + dir).clamp(0, c.panels.len() as isize - 1) as usize;
+                                        if i != j {
+                                            c.panels.swap(i, j);
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    } else {
+                                        false
+                                    }
+                                };
+                                if moved {
+                                    ap_m();
+                                    build_list(&tb, &cfg_m, &ap_m);
+                                }
+                            });
+                            row.append(&btn);
+                        }
+                    }
+                    tabs_box.append(&row);
+                }
             }
-            drop(c);
-            ap_t();
-        });
-        tabs_box.append(&cb);
-    }
+            build_list(&tabs_box, &cfg, &apply_rc);
+        })
+    };
+    rebuild_tabs();
     tabs_scroll.set_child(Some(&tabs_box));
     notebook.append_page(&tabs_scroll, Some(&gtk4::Label::new(Some("Tabs"))));
 

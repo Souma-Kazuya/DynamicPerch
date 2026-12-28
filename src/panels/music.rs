@@ -174,6 +174,7 @@ fn percent_decode(s: &str) -> String {
 fn query_mpris() -> Option<MediaState> {
     let out = Command::new("playerctl")
         .args([
+            "-a",
             "metadata",
             "--format",
             "{{playerName}}\t{{status}}\t{{title}}\t{{artist}}\t{{position}}\t{{mpris:length}}\t{{mpris:artUrl}}",
@@ -183,23 +184,33 @@ fn query_mpris() -> Option<MediaState> {
     if !out.status.success() {
         return None;
     }
-    let line = String::from_utf8_lossy(&out.stdout);
-    let parts: Vec<&str> = line.trim().split('\t').collect();
-    if parts.len() < 4 {
-        return None;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let mut best: Option<MediaState> = None;
+    for line in stdout.lines() {
+        let parts: Vec<&str> = line.trim().split('\t').collect();
+        if parts.len() < 4 {
+            continue;
+        }
+        let pos_us: f64 = parts.get(4).and_then(|s| s.parse().ok()).unwrap_or(0.0);
+        let len_us: f64 = parts.get(5).and_then(|s| s.parse().ok()).unwrap_or(0.0);
+        let art_url = parts.get(6).map(|s| s.trim().to_string()).unwrap_or_default();
+        let candidate = MediaState {
+            player: parts[0].to_string(),
+            playing: parts[1] == "Playing",
+            title: if parts[2].is_empty() { "Unknown Track".into() } else { parts[2].to_string() },
+            artist: parts[3].to_string(),
+            position_sec: pos_us / 1_000_000.0,
+            length_sec: (len_us / 1_000_000.0).max(0.0),
+            art_url,
+        };
+        if candidate.playing {
+            return Some(candidate);
+        }
+        if best.is_none() {
+            best = Some(candidate);
+        }
     }
-    let pos_us: f64 = parts.get(4).and_then(|s| s.parse().ok()).unwrap_or(0.0);
-    let len_us: f64 = parts.get(5).and_then(|s| s.parse().ok()).unwrap_or(0.0);
-    let art_url = parts.get(6).map(|s| s.trim().to_string()).unwrap_or_default();
-    Some(MediaState {
-        player: parts[0].to_string(),
-        playing: parts[1] == "Playing",
-        title: if parts[2].is_empty() { "Unknown Track".into() } else { parts[2].to_string() },
-        artist: parts[3].to_string(),
-        position_sec: pos_us / 1_000_000.0,
-        length_sec: (len_us / 1_000_000.0).max(0.0),
-        art_url,
-    })
+    best
 }
 
 fn fmt_time(sec: f64) -> String {
@@ -340,7 +351,13 @@ impl Panel for MusicPanel {
                     Action::MusicPlayPause => "play-pause",
                     _ => "next",
                 };
-                let _ = Command::new("playerctl").arg(arg).spawn();
+                let mut cmd = Command::new("playerctl");
+                if let Some(m) = &self.state {
+                    if !m.player.is_empty() {
+                        cmd.args(["-p", &m.player]);
+                    }
+                }
+                let _ = cmd.arg(arg).spawn();
                 let tx = ctx.tx.clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_millis(120));
@@ -351,7 +368,11 @@ impl Panel for MusicPanel {
             Action::MusicSeek(f) => {
                 if let Some(m) = &self.state {
                     let target = (m.length_sec * (*f as f64)).max(0.0);
-                    let _ = Command::new("playerctl").args(["position", &format!("{target:.1}")]).spawn();
+                    let mut cmd = Command::new("playerctl");
+                    if !m.player.is_empty() {
+                        cmd.args(["-p", &m.player]);
+                    }
+                    let _ = cmd.args(["position", &format!("{target:.1}")]).spawn();
                     Self::poll_once(ctx.tx);
                 }
                 true

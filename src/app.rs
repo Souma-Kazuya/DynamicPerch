@@ -24,6 +24,7 @@ use crate::panels::{Ctx, Panel, PanelId, make_panel, panel_order};
 use crate::phone_bridge::{CompositePhoneBridge, PhoneBridge};
 use crate::settings_win::open_settings_window;
 use crate::ui::hit::{Action, HitRegion, drag_action, hit_test};
+use crate::ui::notchie_face::NotchieFaceState;
 use crate::ui::painter::{Align, Painter, TextStyle};
 
 struct IslandState {
@@ -58,6 +59,14 @@ struct IslandState {
     call_tracker: CallTracker,
     phone_bridge: Arc<CompositePhoneBridge>,
     reconcile_in_flight: Arc<AtomicBool>,
+    notchie_face: NotchieFaceState,
+    pressing: bool,
+    press_scale: f32,
+    tab_anim_at: Option<Instant>,
+    tab_slide_dir: f32,
+    peeking: bool,
+    peek_page: usize,
+    hover_progress: f32,
 }
 
 struct ResetBoolOnDrop(Arc<AtomicBool>);
@@ -143,7 +152,7 @@ impl IslandState {
 
     fn desired_size_class(&self) -> SizeClass {
         let has_ind = self.panels.iter().any(|p| p.strip_indicator().is_some());
-        compute_desired_size_class(
+        let base = compute_desired_size_class(
             self.expanded,
             self.pending_drop.is_some(),
             !self.agent_queue.is_empty(),
@@ -152,7 +161,14 @@ impl IslandState {
             self.active_popup.as_ref().map(|(k, _)| k),
             has_ind,
             self.cfg.island.idle,
-        )
+        );
+        if base == SizeClass::Collapsed && self.peeking {
+            return SizeClass::Peek;
+        }
+        if base == SizeClass::Collapsed && self.cfg.island.auto_tuck && !self.pointer_inside {
+            return SizeClass::Slim;
+        }
+        base
     }
 
     fn apply_call_signal(&mut self, sig: CallSignal) -> CallTransition {
@@ -261,9 +277,13 @@ impl IslandState {
         }
         self.expanded = open;
         if open {
+            self.peeking = false;
             self.active_popup = None;
+            self.tab_anim_at = Some(Instant::now());
+            self.tab_slide_dir = 0.0;
         } else {
             self.pending_drop = None;
+            self.tab_anim_at = None;
         }
         self.sync_target();
 
@@ -310,6 +330,45 @@ impl IslandState {
             surf.set_input_region(Some(&region));
         }
     }
+}
+
+fn tab_accent(id: PanelId) -> crate::config::Rgba {
+    use crate::config::Rgba;
+    match id {
+        PanelId::Music => Rgba(0xFF, 0x8F, 0xB1, 0xFF),
+        PanelId::Search => Rgba(0x7C, 0xC4, 0xFF, 0xFF),
+        PanelId::Ai => Rgba(0xC3, 0xA6, 0xFF, 0xFF),
+        PanelId::Calendar => Rgba(0xFF, 0xA2, 0x7A, 0xFF),
+        PanelId::Notes => Rgba(0xFF, 0xE2, 0x8A, 0xFF),
+        PanelId::Shelf => Rgba(0xFF, 0xD1, 0x66, 0xFF),
+        PanelId::Widgets => Rgba(0xFF, 0xA2, 0x7A, 0xFF),
+        PanelId::Calls => Rgba(0x5F, 0xD9, 0x8A, 0xFF),
+        PanelId::Tools => Rgba(0xA9, 0xC1, 0xFF, 0xFF),
+        PanelId::TaskMgr => Rgba(0xFF, 0x8A, 0x80, 0xFF),
+        PanelId::ScreenTime => Rgba(0x8F, 0xB4, 0xFF, 0xFF),
+        PanelId::Clipboard => Rgba(0x6F, 0xE0, 0xD2, 0xFF),
+        PanelId::Notifications => Rgba(0xFF, 0x9D, 0x8A, 0xFF),
+        PanelId::Controls => Rgba(0x8C, 0xE9, 0x9A, 0xFF),
+        PanelId::KdeConnect => Rgba(0x8C, 0xE9, 0x9A, 0xFF),
+    }
+}
+
+fn read_linux_battery() -> Option<(u8, bool)> {
+    let entries = std::fs::read_dir("/sys/class/power_supply").ok()?;
+    for e in entries.flatten() {
+        let p = e.path();
+        let kind = std::fs::read_to_string(p.join("type")).unwrap_or_default();
+        if kind.trim() != "Battery" {
+            continue;
+        }
+        let cap = std::fs::read_to_string(p.join("capacity"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u8>().ok())?;
+        let status = std::fs::read_to_string(p.join("status")).unwrap_or_default();
+        let charging = matches!(status.trim(), "Charging" | "Full");
+        return Some((cap, charging));
+    }
+    None
 }
 
 fn focus_app_window(app_hint: &str) {
@@ -427,6 +486,14 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
         call_tracker: CallTracker::new(),
         phone_bridge,
         reconcile_in_flight: Arc::new(AtomicBool::new(false)),
+        notchie_face: NotchieFaceState::new(),
+        pressing: false,
+        press_scale: 1.0,
+        tab_anim_at: None,
+        tab_slide_dir: 0.0,
+        peeking: false,
+        peek_page: 0,
+        hover_progress: 0.0,
     }));
 
     if args.iter().any(|a| a == "--settings") {
@@ -456,7 +523,16 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
             s.hits.clear();
             let rect = s.current_rect();
             let sc = s.desired_size_class();
-            let rad = corner_radius(&s.cfg.island, sc);
+            let (_, ch_dip) = island_size_dip(&s.cfg.island, SizeClass::Collapsed);
+            let (_, eh_dip) = island_size_dip(&s.cfg.island, SizeClass::Expanded);
+            let rad = if sc == SizeClass::Slim && !s.expanded {
+                corner_radius(&s.cfg.island, sc)
+            } else {
+                let open_t = ((s.cur_h - ch_dip) / (eh_dip - ch_dip).max(1.0)).clamp(0.0, 1.0);
+                let r_col = corner_radius(&s.cfg.island, SizeClass::Collapsed);
+                let r_exp = corner_radius(&s.cfg.island, SizeClass::Expanded);
+                (r_col + (r_exp - r_col) * open_t).min(s.cur_h / 2.0)
+            };
             let sh = shoulder_dip(&s.cfg.island, sc);
             let shape = s.cfg.island.shape;
 
@@ -464,12 +540,51 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
             let _ = cr.paint();
             cr.set_operator(cairo::Operator::Over);
 
-            let theme = s.cfg.theme.clone();
+            let mut scaled = false;
+            if (s.press_scale - 1.0).abs() > 0.001 {
+                scaled = true;
+                let _ = cr.save();
+                let ax = (rect.x + rect.w * 0.5) as f64;
+                let ay = if shape == crate::config::Shape::Hanging {
+                    rect.y as f64
+                } else {
+                    (rect.y + rect.h * 0.5) as f64
+                };
+                cr.translate(ax, ay);
+                cr.scale(s.press_scale as f64, s.press_scale as f64);
+                cr.translate(-ax, -ay);
+            }
+
+            let mut theme = s.cfg.theme.clone();
+            if s.expanded && s.cfg.island.tab_colors {
+                if let Some(pan) = s.panels.get(s.active) {
+                    theme.accent = tab_accent(pan.id());
+                }
+            }
             let p = Painter::new(cr, &theme);
             p.draw_island_shell(rect, rad, shape, sh);
 
-            // Slim thin-line mode
+            if s.expanded
+                && !s.cfg.island.privacy_mode
+                && matches!(theme.preset, crate::config::ThemePreset::LiquidGlass | crate::config::ThemePreset::DynamicGlass)
+            {
+                if let Some(pan) = s.panels.get(s.active) {
+                    if pan.id() == PanelId::Music {
+                        p.paint_ambient_glow(rect.x + rect.w * 0.25, rect.y + rect.h * 0.52, rect.w * 0.45, theme.accent);
+                    }
+                }
+            }
+
+            // Slim thin-line mode + Edge wake progress bar (Notchie `#bar`)
             if sc == SizeClass::Slim && !s.expanded {
+                if s.hover_progress > 0.01 {
+                    let bw = (rect.w - 16.0).max(24.0);
+                    let br = RectF::new(rect.x + (rect.w - bw) * 0.5, rect.y + (rect.h - 3.0).max(1.0) * 0.5, bw, 3.0_f32.min(rect.h));
+                    p.progress_bar(br, s.hover_progress, theme.surface, theme.accent);
+                }
+                if scaled {
+                    let _ = cr.restore();
+                }
                 return;
             }
 
@@ -514,6 +629,8 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                             );
                         }
                         PopupKind::Notice { icon, title, body } => {
+                            let disp_title = if s.cfg.island.privacy_mode { "Private Notification" } else { title.as_str() };
+                            let disp_body = if s.cfg.island.privacy_mode { "Hidden in Privacy Mode" } else { body.as_str() };
                             p.text(
                                 RectF::new(inner.x, inner.y, 28.0, inner.h),
                                 icon,
@@ -521,12 +638,12 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                             );
                             p.text(
                                 RectF::new(inner.x + 34.0, inner.y + 4.0, inner.w - 38.0, 20.0),
-                                title,
+                                disp_title,
                                 TextStyle { size: 13.0, bold: true, color: theme.text, ..Default::default() },
                             );
                             p.text(
                                 RectF::new(inner.x + 34.0, inner.y + 24.0, inner.w - 38.0, 18.0),
-                                body,
+                                disp_body,
                                 TextStyle { size: 11.5, color: theme.muted, ..Default::default() },
                             );
                         }
@@ -535,22 +652,132 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                 }
             }
 
+            if !s.expanded && (s.peeking || sc == SizeClass::Peek) && s.cur_h >= 64.0 {
+                let inner = RectF::new(rect.x + sh + 16.0, rect.y + 10.0, rect.w - 2.0 * (sh + 16.0), rect.h - 22.0);
+                let page = s.peek_page % 3;
+                let now = Local::now();
+                let face_style = s.cfg.island.face;
+                let has_face = face_style != crate::config::FaceStyle::None;
+                if has_face {
+                    let fr = RectF::new(inner.x + inner.w - 34.0, inner.y + 6.0, 32.0, 32.0);
+                    s.notchie_face.draw(cr, fr, face_style, theme.text, theme.accent);
+                }
+                let text_w = if has_face { inner.w - 42.0 } else { inner.w };
+                match page {
+                    0 => {
+                        let time_str = now.format("%-I:%M %p").to_string();
+                        let date_str = now.format("%A, %b %d").to_string();
+                        p.text(
+                            RectF::new(inner.x, inner.y + 2.0, text_w, 28.0),
+                            &time_str,
+                            TextStyle { size: 22.0, bold: true, mono: true, color: theme.text, ..Default::default() },
+                        );
+                        p.text(
+                            RectF::new(inner.x, inner.y + 32.0, text_w, 18.0),
+                            if s.cfg.island.privacy_mode { "Privacy Mode Active · Click to open" } else { &date_str },
+                            TextStyle { size: 12.0, color: theme.muted, ..Default::default() },
+                        );
+                    }
+                    1 => {
+                        let music_ind = s.panels.iter().find(|pan| pan.id() == PanelId::Music).and_then(|pan| pan.strip_indicator());
+                        let title = if s.cfg.island.privacy_mode {
+                            "Media Hidden (Privacy Mode)".to_string()
+                        } else if let Some(ind) = music_ind {
+                            ind.text
+                        } else {
+                            "Nothing Playing".to_string()
+                        };
+                        p.text(
+                            RectF::new(inner.x, inner.y + 4.0, text_w, 22.0),
+                            &title,
+                            TextStyle { size: 14.0, bold: true, color: theme.text, ..Default::default() },
+                        );
+                        p.text(
+                            RectF::new(inner.x, inner.y + 28.0, text_w, 18.0),
+                            "Scroll to switch glance · Click to open tray",
+                            TextStyle { size: 11.5, color: theme.muted, ..Default::default() },
+                        );
+                    }
+                    _ => {
+                        let bat = read_linux_battery()
+                            .map(|(c, ch)| format!("Battery {c}%{}", if ch { " (Charging)" } else { "" }))
+                            .unwrap_or_else(|| "AC Power".to_string());
+                        p.text(
+                            RectF::new(inner.x, inner.y + 4.0, text_w, 22.0),
+                            &bat,
+                            TextStyle { size: 14.0, bold: true, color: theme.accent, ..Default::default() },
+                        );
+                        p.text(
+                            RectF::new(inner.x, inner.y + 28.0, text_w, 18.0),
+                            "Scroll to switch glance · Click to open tray",
+                            TextStyle { size: 11.5, color: theme.muted, ..Default::default() },
+                        );
+                    }
+                }
+                // Dot indicators (#g-dots)
+                let dots_w = 3.0 * 12.0;
+                let dx0 = rect.x + (rect.w - dots_w) * 0.5;
+                let dy = rect.y + rect.h - 11.0;
+                for i in 0..3 {
+                    let on = i == page;
+                    let dw = if on { 14.0 } else { 5.0 };
+                    let dr = RectF::new(dx0 + i as f32 * 12.0 - if on { 4.0 } else { 0.0 }, dy, dw, 4.0);
+                    p.fill_round(dr, 2.0, if on { theme.accent } else { theme.muted.with_alpha(0x55) });
+                }
+                if scaled {
+                    let _ = cr.restore();
+                }
+                return;
+            }
+
             if !s.expanded || s.cur_h < 90.0 {
-                if s.cfg.island.idle == Idle::Pill && s.panels.iter().all(|pan| pan.strip_indicator().is_none()) {
+                let face_style = s.cfg.island.face;
+                let has_face = face_style != crate::config::FaceStyle::None;
+                let ind = s.panels.iter().find_map(|pan| pan.strip_indicator());
+                let music_playing = s.panels.iter().any(|pan| pan.id() == PanelId::Music && pan.strip_indicator().is_some());
+                if s.cfg.island.idle == Idle::Pill && ind.is_none() {
+                    if has_face {
+                        let fs = (rect.h - 8.0).clamp(14.0, 22.0);
+                        let fr = RectF::new(rect.x + (rect.w - fs) * 0.5, rect.y + (rect.h - fs) * 0.5, fs, fs);
+                        s.notchie_face.draw(cr, fr, face_style, theme.text, theme.accent);
+                    }
+                    if scaled {
+                        let _ = cr.restore();
+                    }
                     return;
                 }
                 let now = Local::now();
                 let time_str = now.format("%-I:%M %p").to_string();
                 let date_str = now.format("%a %d").to_string();
                 let inner = RectF::new(rect.x + sh + 14.0, rect.y, rect.w - 2.0 * (sh + 14.0), rect.h);
+                let face_w = if has_face { (rect.h - 8.0).clamp(14.0, 22.0) } else { 0.0 };
 
-                let ind = s.panels.iter().find_map(|pan| pan.strip_indicator());
                 if let Some(ind) = ind {
+                    let text_x = if has_face {
+                        let fr = RectF::new(inner.x, inner.y + (inner.h - face_w) * 0.5, face_w, face_w);
+                        s.notchie_face.draw(cr, fr, face_style, theme.text, theme.accent);
+                        inner.x + face_w + 6.0
+                    } else {
+                        inner.x
+                    };
+                    let ind_txt = if s.cfg.island.privacy_mode { "Active" } else { ind.text.as_str() };
+                    let eq_w = if music_playing { 16.0 } else { 0.0 };
+                    let rem_w = (inner.x + inner.w * 0.62 - text_x - eq_w).max(20.0);
                     p.text(
-                        RectF::new(inner.x, inner.y, inner.w * 0.58, inner.h),
-                        &ind.text,
+                        RectF::new(text_x, inner.y, rem_w, inner.h),
+                        ind_txt,
                         TextStyle { size: 12.0, bold: true, color: ind.color, ..Default::default() },
                     );
+                    if music_playing {
+                        // Mini 3-bar animated equalizer (Notchie `#bars`)
+                        let bx0 = text_x + rem_w + 2.0;
+                        let ph = s.notchie_face.bounce_phase;
+                        for b in 0..3 {
+                            let h = 4.0 + ((ph + b as f32 * 1.9).sin().abs() * 8.0);
+                            let br = RectF::new(bx0 + b as f32 * 4.5, inner.y + (inner.h - h) * 0.5, 2.5, h);
+                            p.fill_round(br, 1.2, theme.accent);
+                        }
+                    }
                     p.text(
                         RectF::new(inner.x + inner.w * 0.6, inner.y, inner.w * 0.4, inner.h),
                         &time_str,
@@ -558,15 +785,22 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                     );
                 } else {
                     p.text(
-                        RectF::new(inner.x, inner.y, inner.w * 0.5, inner.h),
+                        RectF::new(inner.x, inner.y, inner.w * 0.42, inner.h),
                         &time_str,
                         TextStyle { size: 13.0, bold: true, mono: true, color: p.theme.text, ..Default::default() },
                     );
+                    if has_face {
+                        let fr = RectF::new(inner.x + (inner.w - face_w) * 0.5, inner.y + (inner.h - face_w) * 0.5, face_w, face_w);
+                        s.notchie_face.draw(cr, fr, face_style, theme.text, theme.accent);
+                    }
                     p.text(
-                        RectF::new(inner.x + inner.w * 0.5, inner.y, inner.w * 0.5, inner.h),
+                        RectF::new(inner.x + inner.w * 0.58, inner.y, inner.w * 0.42, inner.h),
                         &date_str,
                         TextStyle { size: 12.0, color: p.theme.muted, align: Align::Right, ..Default::default() },
                     );
+                }
+                if scaled {
+                    let _ = cr.restore();
                 }
                 return;
             }
@@ -722,6 +956,23 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                 inner.w,
                 (inner.h - call_bar_offset - tab_h - 12.0).max(40.0),
             );
+            let (tab_ease, tab_dx, tab_dy) = if s.cfg.island.motion == crate::config::MotionPreset::None {
+                (1.0_f64, 0.0_f64, 0.0_f64)
+            } else if let Some(at) = s.tab_anim_at {
+                let ms = at.elapsed().as_secs_f64() * 1000.0;
+                let t = ((ms - 40.0) / 220.0).clamp(0.0, 1.0);
+                let ease = 1.0 - (1.0 - t).powi(3);
+                let dx = s.tab_slide_dir as f64 * 14.0 * (1.0 - ease);
+                let dy = if s.tab_slide_dir == 0.0 { 6.0 * (1.0 - ease) } else { 0.0 };
+                (ease, dx, dy)
+            } else {
+                (1.0_f64, 0.0_f64, 0.0_f64)
+            };
+
+            if tab_ease < 0.999 {
+                cr.push_group();
+                cr.translate(tab_dx, tab_dy);
+            }
             let mut p = Painter::new(cr, &theme);
             {
                 let st_mut = &mut *s;
@@ -733,6 +984,10 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                 };
                 let active_idx = st_mut.active;
                 st_mut.panels[active_idx].draw(&mut p, content, &mut hits, &ctx);
+            }
+            if tab_ease < 0.999 {
+                cr.pop_group_to_source().ok();
+                let _ = cr.paint_with_alpha(tab_ease);
             }
 
             if let Some((msg, at)) = &s.toast {
@@ -748,6 +1003,9 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
             }
 
             s.hits = hits;
+            if scaled {
+                let _ = cr.restore();
+            }
         });
     }
 
@@ -777,6 +1035,10 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
         motion.connect_motion(move |_, x, y| {
             let mut s = st.borrow_mut();
             s.hover = Some((x as f32, y as f32));
+            let r = s.current_rect();
+            let dx = ((x as f32 - (r.x + r.w * 0.5)) / (r.w * 0.5).max(30.0)).clamp(-1.0, 1.0);
+            let dy = ((y as f32 - (r.y + r.h * 0.5)) / (r.h * 0.5).max(20.0)).clamp(-1.0, 1.0);
+            s.notchie_face.look_at(dx, dy);
             if s.call_tracker.state().is_incoming()
                 || hit_test(&s.hits, x as f32, y as f32).is_some()
             {
@@ -810,8 +1072,15 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
             let mut s = st.borrow_mut();
             s.pointer_inside = false;
             s.hover = None;
+            s.pressing = false;
+            s.notchie_face.look_at(0.0, 0.0);
             s.hover_enter_at = None;
+            s.hover_progress = 0.0;
             s.dragging_action = None;
+            if s.peeking && !s.expanded {
+                s.peeking = false;
+                s.sync_target();
+            }
             if s.expanded {
                 s.hover_leave_at = Some(Instant::now());
             }
@@ -819,7 +1088,7 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
     }
     area.add_controller(motion);
 
-    // Scroll wheel (Quick Controls page flip)
+    // Scroll wheel (Quick Controls page flip, or system volume on collapsed notch like Notchie)
     let scroll = gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::VERTICAL);
     {
         let st = state.clone();
@@ -828,6 +1097,22 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
             let mut s = st.borrow_mut();
             if s.expanded && s.active_panel_mut().on_wheel(dy) {
                 area_c.queue_draw();
+                return glib::Propagation::Stop;
+            }
+            if !s.expanded && s.peeking && dy.abs() > 0.01 {
+                if dy > 0.0 {
+                    s.peek_page = (s.peek_page + 1) % 3;
+                } else {
+                    s.peek_page = (s.peek_page + 2) % 3;
+                }
+                area_c.queue_draw();
+                return glib::Propagation::Stop;
+            }
+            if !s.expanded && dy.abs() > 0.01 {
+                let delta = if dy < 0.0 { "5%+" } else { "5%-" };
+                let _ = std::process::Command::new("wpctl")
+                    .args(["set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", delta])
+                    .spawn();
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
@@ -845,6 +1130,7 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
         click.connect_pressed(move |_, _n, x, y| {
             area_c.grab_focus();
             let mut s = st.borrow_mut();
+            s.pressing = true;
             let hit = hit_test(&s.hits, x as f32, y as f32).cloned();
             if let Some(h) = hit {
                 if s.handle_call_action(&h.action) {
@@ -852,6 +1138,11 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                     return;
                 }
                 if !s.expanded {
+                    if s.peeking {
+                        s.set_expanded(true, &win_c);
+                    } else if s.cfg.island.face != crate::config::FaceStyle::None {
+                        s.notchie_face.poke();
+                    }
                     area_c.queue_draw();
                     return;
                 }
@@ -936,6 +1227,8 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                                 st_mut.panels[old].on_close(&mut ctx);
                                 st_mut.active = pos;
                                 st_mut.panels[pos].on_open(&mut ctx);
+                                st_mut.tab_anim_at = Some(Instant::now());
+                                st_mut.tab_slide_dir = if pos > old { 1.0 } else { -1.0 };
                             }
                         }
                     }
@@ -981,7 +1274,9 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
     {
         let st = state.clone();
         click.connect_released(move |_, _n, _x, _y| {
-            st.borrow_mut().dragging_action = None;
+            let mut s = st.borrow_mut();
+            s.dragging_action = None;
+            s.pressing = false;
         });
     }
     area.add_controller(click);
@@ -996,6 +1291,7 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
         rclick.connect_pressed(move |_, _n, x, y| {
             let menu = gio::Menu::new();
             menu.append(Some("Settings"), Some("app.settings"));
+            menu.append(Some("Privacy Mode"), Some("app.privacy"));
             menu.append(Some("Pause / Resume Notch"), Some("app.pause"));
             menu.append(Some("Reload Config"), Some("app.reload"));
             menu.append(Some("Quit Dynamic Perch"), Some("app.quit"));
@@ -1006,6 +1302,13 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                 st_s.borrow().tx.send(AppEvent::OpenSettings);
             });
             app_c.add_action(&act_settings);
+
+            let act_privacy = gio::SimpleAction::new("privacy", None);
+            let st_priv = st.clone();
+            act_privacy.connect_activate(move |_, _| {
+                st_priv.borrow().tx.send(AppEvent::TogglePrivacy);
+            });
+            app_c.add_action(&act_privacy);
 
             let act_pause = gio::SimpleAction::new("pause", None);
             let st_p = st.clone();
@@ -1252,9 +1555,19 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                     AppEvent::TogglePause => {
                         s.cfg.island.paused = !s.cfg.island.paused;
                         if s.cfg.island.paused {
+                            s.peeking = false;
                             s.set_expanded(false, &win_c);
                         }
                         s.sync_target();
+                        dirty = true;
+                    }
+                    AppEvent::TogglePrivacy => {
+                        s.cfg.island.privacy_mode = !s.cfg.island.privacy_mode;
+                        crate::config::save_config(&s.cfg);
+                        s.toast = Some((
+                            if s.cfg.island.privacy_mode { "Privacy Mode ON".into() } else { "Privacy Mode OFF".into() },
+                            Instant::now(),
+                        ));
                         dirty = true;
                     }
                     _ => {}
@@ -1281,9 +1594,21 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
             }
             if !s.expanded && !s.cfg.island.paused && !s.call_tracker.state().is_incoming() {
                 if let Some(t) = s.hover_enter_at {
+                    let delay_ms = s.cfg.island.hover_delay_ms.max(40) as f32;
+                    let prog = (t.elapsed().as_secs_f32() * 1000.0 / delay_ms).clamp(0.0, 1.0);
+                    if (s.hover_progress - prog).abs() > 0.02 {
+                        s.hover_progress = prog;
+                        dirty = true;
+                    }
                     if t.elapsed() >= Duration::from_millis(s.cfg.island.hover_delay_ms as u64) {
                         s.hover_enter_at = None;
-                        s.set_expanded(true, &win_c);
+                        s.hover_progress = 0.0;
+                        if s.cfg.island.peek_enabled && !s.peeking {
+                            s.peeking = true;
+                            s.sync_target();
+                        } else {
+                            s.set_expanded(true, &win_c);
+                        }
                         dirty = true;
                     }
                 }
@@ -1297,25 +1622,52 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                 }
             }
 
-            // Critically damped spring integration
-            let stiffness = 280.0f32;
-            let damping = 32.0f32;
-            let dw = s.target_w - s.cur_w;
-            let dh = s.target_h - s.cur_h;
-            if dw.abs() > 0.25 || dh.abs() > 0.25 || s.vel_w.abs() > 0.5 || s.vel_h.abs() > 0.5 {
-                let aw = stiffness * dw - damping * s.vel_w;
-                let ah = stiffness * dh - damping * s.vel_h;
-                s.vel_w += aw * dt;
-                s.vel_h += ah * dt;
-                s.cur_w += s.vel_w * dt;
-                s.cur_h += s.vel_h * dt;
+            // Sub-stepped spring integration (Notchie MotionPreset)
+            let mut sp = dynamic_perch_core::layout::Spring2D {
+                cur_w: s.cur_w,
+                cur_h: s.cur_h,
+                vel_w: s.vel_w,
+                vel_h: s.vel_h,
+            };
+            if sp.step_with_motion(s.target_w, s.target_h, dt, s.cfg.island.motion) {
+                s.cur_w = sp.cur_w;
+                s.cur_h = sp.cur_h;
+                s.vel_w = sp.vel_w;
+                s.vel_h = sp.vel_h;
                 dirty = true;
-            } else if (s.cur_w - s.target_w).abs() > 0.01 || (s.cur_h - s.target_h).abs() > 0.01 {
-                s.cur_w = s.target_w;
-                s.cur_h = s.target_h;
-                s.vel_w = 0.0;
-                s.vel_h = 0.0;
+            }
+
+            // Press-scale tactile feedback (Notchie #wrap.press -> 0.955)
+            let target_scale = if s.pressing { 0.955_f32 } else { 1.0_f32 };
+            if s.cfg.island.motion == crate::config::MotionPreset::None {
+                if (s.press_scale - target_scale).abs() > 0.001 {
+                    s.press_scale = target_scale;
+                    dirty = true;
+                }
+            } else if (s.press_scale - target_scale).abs() > 0.002 {
+                s.press_scale += (target_scale - s.press_scale) * (dt * 16.0).min(1.0);
                 dirty = true;
+            } else if s.press_scale != target_scale {
+                s.press_scale = target_scale;
+                dirty = true;
+            }
+
+            // Staggered tab / expand cross-fade & slide
+            if let Some(at) = s.tab_anim_at {
+                if at.elapsed() < Duration::from_millis(280) {
+                    dirty = true;
+                } else {
+                    s.tab_anim_at = None;
+                    dirty = true;
+                }
+            }
+
+            if s.cfg.island.face != crate::config::FaceStyle::None && !s.expanded {
+                let dancing = s.panels.iter().any(|pan| pan.id() == PanelId::Music && pan.strip_indicator().is_some());
+                let asleep = s.cfg.island.paused;
+                if s.notchie_face.step(dt, dancing, asleep) {
+                    dirty = true;
+                }
             }
 
             if dirty {
@@ -1337,6 +1689,7 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
         let mut ticks = 0u32;
         let last_vol = std::sync::Arc::new(std::sync::Mutex::new(None::<(f32, bool)>));
         let last_caps = std::sync::Arc::new(std::sync::Mutex::new(None::<bool>));
+        let last_bat = std::sync::Arc::new(std::sync::Mutex::new(None::<(u8, bool)>));
         crate::panels::kdeconnect::KdeConnectPanel::poll_once(&st.borrow().tx);
         glib::timeout_add_local(Duration::from_secs(1), move || {
             let mut s = st.borrow_mut();
@@ -1353,8 +1706,29 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
             // Check Caps Lock & Volume changes for Level popups
             let lv = last_vol.clone();
             let lc = last_caps.clone();
+            let lb = last_bat.clone();
             let tx_p = tx.clone();
             std::thread::spawn(move || {
+                if let Some(cur_b) = read_linux_battery() {
+                    if let Ok(mut prev) = lb.lock() {
+                        if let Some(p) = *prev {
+                            if p.1 != cur_b.1 {
+                                tx_p.send(AppEvent::Popup(PopupKind::Notice {
+                                    icon: if cur_b.1 { "⚡".into() } else { "🔋".into() },
+                                    title: if cur_b.1 { "Charger Connected".into() } else { "On Battery".into() },
+                                    body: format!("Battery at {}%", cur_b.0),
+                                }));
+                            } else if !cur_b.1 && p.0 > 15 && cur_b.0 <= 15 {
+                                tx_p.send(AppEvent::Popup(PopupKind::Notice {
+                                    icon: "🪫".into(),
+                                    title: "Low Battery".into(),
+                                    body: format!("{}% remaining", cur_b.0),
+                                }));
+                            }
+                        }
+                        *prev = Some(cur_b);
+                    }
+                }
                 if let Ok(out) = std::process::Command::new("wpctl").args(["get-volume", "@DEFAULT_AUDIO_SINK@"]).output() {
                     if out.status.success() {
                         let txt = String::from_utf8_lossy(&out.stdout);

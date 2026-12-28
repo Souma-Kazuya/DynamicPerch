@@ -91,12 +91,47 @@ impl<'a> Painter<'a> {
             r.x as f64,
             (r.y + r.h) as f64,
         );
-        grad.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.22);
-        grad.add_color_stop_rgba(0.35, 1.0, 1.0, 1.0, 0.05);
-        grad.add_color_stop_rgba(0.75, 0.49, 0.78, 1.0, 0.03);
-        grad.add_color_stop_rgba(1.0, 0.49, 0.78, 1.0, 0.11);
+        if self.theme.preset == ThemePreset::DynamicGlass {
+            // Dynamic Glass: solid black at the screen edge fading into clear glass below
+            grad.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 0.96);
+            grad.add_color_stop_rgba(0.24, 0.0, 0.0, 0.0, 0.85);
+            grad.add_color_stop_rgba(0.58, 0.08, 0.11, 0.18, 0.35);
+            grad.add_color_stop_rgba(1.0, 0.49, 0.78, 1.0, 0.16);
+        } else {
+            grad.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.22);
+            grad.add_color_stop_rgba(0.35, 1.0, 1.0, 1.0, 0.05);
+            grad.add_color_stop_rgba(0.75, 0.49, 0.78, 1.0, 0.03);
+            grad.add_color_stop_rgba(1.0, 0.49, 0.78, 1.0, 0.11);
+        }
         let _ = self.cr.set_source(&grad);
         let _ = self.cr.fill_preserve();
+    }
+
+    fn stroke_glass_border(&self, r: RectF) {
+        if self.theme.preset == ThemePreset::DynamicGlass {
+            // Directional specular rim: transparent at top edge, bright glass rim toward bottom
+            let grad = cairo::LinearGradient::new(
+                r.x as f64,
+                r.y as f64,
+                r.x as f64,
+                (r.y + r.h) as f64,
+            );
+            grad.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.0);
+            grad.add_color_stop_rgba(0.34, 1.0, 1.0, 1.0, 0.04);
+            grad.add_color_stop_rgba(0.65, 1.0, 1.0, 1.0, 0.22);
+            grad.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.52);
+            let _ = self.cr.set_source(&grad);
+            self.cr.set_line_width(1.25);
+            let _ = self.cr.stroke();
+        } else {
+            self.set_color(self.theme.border);
+            self.cr.set_line_width(if self.theme.preset == ThemePreset::LiquidGlass {
+                1.25
+            } else {
+                1.0
+            });
+            let _ = self.cr.stroke();
+        }
     }
 
     /// Draws the island silhouette: either a floating pill/card or a hanging notch
@@ -151,12 +186,10 @@ impl<'a> Painter<'a> {
                 self.round_rect_path(r, radius);
                 self.set_color(self.theme.bg);
                 let _ = self.cr.fill_preserve();
-                if self.theme.preset == ThemePreset::LiquidGlass {
+                if matches!(self.theme.preset, ThemePreset::LiquidGlass | ThemePreset::DynamicGlass) {
                     self.paint_liquid_glass_sheen(r);
                 }
-                self.set_color(self.theme.border);
-                self.cr.set_line_width(if self.theme.preset == ThemePreset::LiquidGlass { 1.25 } else { 1.0 });
-                let _ = self.cr.stroke();
+                self.stroke_glass_border(r);
             }
             Shape::Hanging => {
                 let s = shoulder as f64;
@@ -186,12 +219,10 @@ impl<'a> Painter<'a> {
 
                 self.set_color(self.theme.bg);
                 let _ = self.cr.fill_preserve();
-                if self.theme.preset == ThemePreset::LiquidGlass {
+                if matches!(self.theme.preset, ThemePreset::LiquidGlass | ThemePreset::DynamicGlass) {
                     self.paint_liquid_glass_sheen(r);
                 }
-                self.set_color(self.theme.border);
-                self.cr.set_line_width(if self.theme.preset == ThemePreset::LiquidGlass { 1.25 } else { 1.0 });
-                let _ = self.cr.stroke();
+                self.stroke_glass_border(r);
             }
         }
     }
@@ -200,6 +231,17 @@ impl<'a> Painter<'a> {
         self.round_rect_path(r, radius);
         self.set_color(color);
         let _ = self.cr.fill();
+    }
+
+    /// Radial ambient glow behind the active panel/media (Notchie `#glow`).
+    pub fn paint_ambient_glow(&self, cx: f32, cy: f32, radius: f32, color: Rgba) {
+        let (r, g, b, _) = color.rgba_f64();
+        let grad = cairo::RadialGradient::new(cx as f64, cy as f64, 4.0, cx as f64, cy as f64, radius as f64);
+        grad.add_color_stop_rgba(0.0, r, g, b, 0.28);
+        grad.add_color_stop_rgba(0.55, r, g, b, 0.10);
+        grad.add_color_stop_rgba(1.0, r, g, b, 0.0);
+        let _ = self.cr.set_source(&grad);
+        let _ = self.cr.paint();
     }
 
     pub fn draw_pixbuf_round(&self, r: RectF, radius: f32, pb: &gdk_pixbuf::Pixbuf) {
