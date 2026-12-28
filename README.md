@@ -38,18 +38,20 @@ Dynamic Perch sits unobtrusively at the top of your screen as a compact pill or 
 
 ## Themes & Visual Styles
 
-- **6 Built-in Themes**: **Liquid Glass** (default frosted glass), **Cyberpunk 2077** (chamfered gamer HUD), **Crimson**, **Midnight**, **Forest**, and **Amber** (plus custom color themes).
+- **7 Built-in Themes**: **Liquid Glass** (default frosted glass), **Dynamic Glass** (solid black at the top edge fading into clear glass), **Cyberpunk 2077** (chamfered gamer HUD), **Crimson**, **Midnight**, **Forest**, and **Amber** (plus custom color themes, per-tab accent colors, and ambient glow).
 - **Notch Shapes**: Switch between a **Hanging Notch** attached to the top edge or a **Floating Pill**.
-- **Closed Idle Modes**: Display a live **Clock**, minimal **Pill**, or **Thin Line** when collapsed, with compact live indicators for active calls, music, timers, notifications, and phone battery.
+- **Notch Face & Motion**: Optional animated mascot face (**Buddy**, **Cat**, **Bunny**, **Eyes**, or **Off**) with cursor tracking, blinking, poke reactions, and music-beat bounce; configurable spring physics (**Bouncy**, **Smooth**, **Quick**, **None**) with tactile press-scale and staggered tab transitions.
+- **Closed Idle, Peek & Auto-Hide**: Display a live **Clock**, minimal **Pill**, or **Thin Line** when collapsed, hover for a scrollable 3-page **Peek** glance card (Time, Now Playing, Battery), scroll on the collapsed notch for volume, or enable **Auto-hide** to tuck into the screen edge with a hover-wake progress bar.
+- **Privacy Mode**: One-click toggle (right-click menu or Settings) to hide song titles, notification contents, and ambient glow while screen-sharing.
 
 ---
 
 ## What's Inside
 
 ### Interactive Tabs
-- **Music**: Playback controls, seek bar, album art, volume slider, and optional synced lyrics.
+- **Music**: Playback controls, seek bar, album art, volume slider, mini collapsed equalizer, multi-player MPRIS2 selection, and optional synced lyrics.
 - **Universal Search**: Instant search across installed apps, recent items, local files, settings, and web search.
-- **AI Launcher**: One-click access to ChatGPT, Claude, Gemini, and Perplexity.
+- **AI Launcher & Inline Ask**: Inline Gemini prompt (`gemini-2.5-flash` via API key in Settings) plus one-click launchers for ChatGPT, Claude, Gemini, and Perplexity.
 - **Calendar & Reminders**: Interactive month view, natural-language reminders (e.g. `"call mum 6pm"`, `"tea in 5 min"`), and `.ics` calendar feed alerts.
 - **Notes**: Always-available quick scratchpad that saves automatically.
 - **File Shelf**: Drag and drop files onto the notch to **Keep on Shelf** (Copy/Move), **Convert**, or **Send to Phone**.
@@ -105,7 +107,7 @@ Open the `android/` project in Android Studio (Android 8.0 / API 26+) to build a
 
 ## Settings & Customization
 
-Right-click the notch or dock at any time to open **Settings**, **Pause / Resume Notch**, or **Quit**. Preferences are saved automatically in your user config directory (`~/.config/dynamic-perch/config.toml` on Linux).
+Right-click the notch or dock at any time to open **Settings**, toggle **Privacy Mode**, **Pause / Resume Notch**, or **Quit**. You can enable, disable, and reorder tabs (`↑` / `↓`) in **Settings → Tabs**. Preferences are saved automatically in your user config directory (`~/.config/dynamic-perch/config.toml` on Linux).
 
 ## License
 
