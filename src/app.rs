@@ -67,6 +67,8 @@ struct IslandState {
     peeking: bool,
     peek_page: usize,
     hover_progress: f32,
+    battery_status: Option<(u8, bool)>,
+    last_idle_draw: Instant,
 }
 
 struct ResetBoolOnDrop(Arc<AtomicBool>);
@@ -317,14 +319,23 @@ impl IslandState {
     }
 
     fn update_input_region(&self, win: &gtk4::ApplicationWindow) {
+        self.update_input_region_for(win, self.cur_w, self.cur_h);
+    }
+
+    fn update_input_region_for(&self, win: &gtk4::ApplicationWindow, w: f32, h: f32) {
         if let Some(surf) = win.surface() {
-            let r = self.current_rect();
+            let (fw, _) = self.frame_size();
+            let x = (fw as f32 - w) / 2.0;
+            let y = match self.cfg.island.shape {
+                crate::config::Shape::Hanging => 0.0,
+                crate::config::Shape::Floating => self.cfg.island.top_offset,
+            };
             let pad = 4;
             let rect = cairo::RectangleInt::new(
-                (r.x as i32 - pad).max(0),
-                (r.y as i32 - pad).max(0),
-                r.w as i32 + pad * 2,
-                r.h as i32 + pad * 2,
+                (x as i32 - pad).max(0),
+                (y as i32 - pad).max(0),
+                w as i32 + pad * 2,
+                h as i32 + pad * 2,
             );
             let region = cairo::Region::create_rectangle(&rect);
             surf.set_input_region(Some(&region));
@@ -494,6 +505,8 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
         peeking: false,
         peek_page: 0,
         hover_progress: 0.0,
+        battery_status: read_linux_battery(),
+        last_idle_draw: Instant::now(),
     }));
 
     if args.iter().any(|a| a == "--settings") {
@@ -570,7 +583,7 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
             {
                 if let Some(pan) = s.panels.get(s.active) {
                     if pan.id() == PanelId::Music {
-                        p.paint_ambient_glow(rect.x + rect.w * 0.25, rect.y + rect.h * 0.52, rect.w * 0.45, theme.accent);
+                        p.paint_ambient_glow(rect, rad, rect.x + rect.w * 0.25, rect.y + rect.h * 0.52, rect.w * 0.45, theme.accent);
                     }
                 }
             }
@@ -699,7 +712,7 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                         );
                     }
                     _ => {
-                        let bat = read_linux_battery()
+                        let bat = s.battery_status
                             .map(|(c, ch)| format!("Battery {c}%{}", if ch { " (Charging)" } else { "" }))
                             .unwrap_or_else(|| "AC Power".to_string());
                         p.text(
@@ -969,8 +982,11 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                 (1.0_f64, 0.0_f64, 0.0_f64)
             };
 
-            if tab_ease < 0.999 {
-                cr.push_group();
+            let content_clip = tab_ease < 0.999;
+            if content_clip {
+                let _ = cr.save();
+                cr.rectangle(content.x as f64, content.y as f64, content.w as f64, content.h as f64);
+                cr.clip();
                 cr.translate(tab_dx, tab_dy);
             }
             let mut p = Painter::new(cr, &theme);
@@ -985,9 +1001,8 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                 let active_idx = st_mut.active;
                 st_mut.panels[active_idx].draw(&mut p, content, &mut hits, &ctx);
             }
-            if tab_ease < 0.999 {
-                cr.pop_group_to_source().ok();
-                let _ = cr.paint_with_alpha(tab_ease);
+            if content_clip {
+                let _ = cr.restore();
             }
 
             if let Some((msg, at)) = &s.toast {
@@ -1023,7 +1038,7 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                 || hit_test(&s.hits, x as f32, y as f32).is_some()
             {
                 s.hover_enter_at = None;
-            } else if !s.expanded && !s.cfg.island.paused && s.hover_enter_at.is_none() {
+            } else if !s.expanded && !s.peeking && !s.cfg.island.paused && s.hover_enter_at.is_none() {
                 s.hover_enter_at = Some(Instant::now());
             }
             area_c.queue_draw();
@@ -1044,6 +1059,7 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
             {
                 s.hover_enter_at = None;
             } else if !s.expanded
+                && !s.peeking
                 && !s.cfg.island.paused
                 && s.pointer_inside
                 && s.hover_enter_at.is_none()
@@ -1561,6 +1577,9 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                         s.sync_target();
                         dirty = true;
                     }
+                    AppEvent::BatteryStatus(b) => {
+                        s.battery_status = *b;
+                    }
                     AppEvent::TogglePrivacy => {
                         s.cfg.island.privacy_mode = !s.cfg.island.privacy_mode;
                         crate::config::save_config(&s.cfg);
@@ -1603,9 +1622,11 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                     if t.elapsed() >= Duration::from_millis(s.cfg.island.hover_delay_ms as u64) {
                         s.hover_enter_at = None;
                         s.hover_progress = 0.0;
-                        if s.cfg.island.peek_enabled && !s.peeking {
-                            s.peeking = true;
-                            s.sync_target();
+                        if s.cfg.island.peek_enabled {
+                            if !s.peeking {
+                                s.peeking = true;
+                                s.sync_target();
+                            }
                         } else {
                             s.set_expanded(true, &win_c);
                         }
@@ -1629,7 +1650,8 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                 vel_w: s.vel_w,
                 vel_h: s.vel_h,
             };
-            if sp.step_with_motion(s.target_w, s.target_h, dt, s.cfg.island.motion) {
+            let spring_moving = sp.step_with_motion(s.target_w, s.target_h, dt, s.cfg.island.motion);
+            if spring_moving {
                 s.cur_w = sp.cur_w;
                 s.cur_h = sp.cur_h;
                 s.vel_w = sp.vel_w;
@@ -1637,8 +1659,22 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                 dirty = true;
             }
 
+            // Expand input region once before growing; shrink once only when spring settles
+            let target_ir = (s.target_w.round() as i32, s.target_h.round() as i32);
+            if target_ir.0 > s.last_win_size.0 || target_ir.1 > s.last_win_size.1 {
+                s.last_win_size = target_ir;
+                s.update_input_region_for(&win_c, s.target_w, s.target_h);
+            } else if !spring_moving {
+                let cur_ir = (s.cur_w.round() as i32, s.cur_h.round() as i32);
+                if cur_ir != s.last_win_size {
+                    s.last_win_size = cur_ir;
+                    s.update_input_region_for(&win_c, s.cur_w, s.cur_h);
+                }
+            }
+
             // Press-scale tactile feedback (Notchie #wrap.press -> 0.955)
             let target_scale = if s.pressing { 0.955_f32 } else { 1.0_f32 };
+            let mut press_moving = false;
             if s.cfg.island.motion == crate::config::MotionPreset::None {
                 if (s.press_scale - target_scale).abs() > 0.001 {
                     s.press_scale = target_scale;
@@ -1646,6 +1682,7 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                 }
             } else if (s.press_scale - target_scale).abs() > 0.002 {
                 s.press_scale += (target_scale - s.press_scale) * (dt * 16.0).min(1.0);
+                press_moving = true;
                 dirty = true;
             } else if s.press_scale != target_scale {
                 s.press_scale = target_scale;
@@ -1653,8 +1690,10 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
             }
 
             // Staggered tab / expand cross-fade & slide
+            let mut tab_moving = false;
             if let Some(at) = s.tab_anim_at {
-                if at.elapsed() < Duration::from_millis(280) {
+                if at.elapsed() < Duration::from_millis(260) {
+                    tab_moving = true;
                     dirty = true;
                 } else {
                     s.tab_anim_at = None;
@@ -1662,20 +1701,21 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                 }
             }
 
+            let on_battery = s.battery_status.is_some_and(|(_, ch)| !ch);
+            let active_transition = spring_moving || press_moving || tab_moving;
             if s.cfg.island.face != crate::config::FaceStyle::None && !s.expanded {
                 let dancing = s.panels.iter().any(|pan| pan.id() == PanelId::Music && pan.strip_indicator().is_some());
                 let asleep = s.cfg.island.paused;
-                if s.notchie_face.step(dt, dancing, asleep) {
-                    dirty = true;
+                let face_step = s.notchie_face.step(dt, dancing, asleep);
+                if face_step {
+                    if active_transition || !on_battery || s.last_idle_draw.elapsed() >= Duration::from_millis(50) {
+                        s.last_idle_draw = Instant::now();
+                        dirty = true;
+                    }
                 }
             }
 
             if dirty {
-                let ir = (s.cur_w.round() as i32, s.cur_h.round() as i32);
-                if ir != s.last_win_size {
-                    s.last_win_size = ir;
-                    s.update_input_region(&win_c);
-                }
                 area_c.queue_draw();
             }
             glib::ControlFlow::Continue
@@ -1710,6 +1750,7 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
             let tx_p = tx.clone();
             std::thread::spawn(move || {
                 if let Some(cur_b) = read_linux_battery() {
+                    tx_p.send(AppEvent::BatteryStatus(Some(cur_b)));
                     if let Ok(mut prev) = lb.lock() {
                         if let Some(p) = *prev {
                             if p.1 != cur_b.1 {

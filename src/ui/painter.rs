@@ -233,15 +233,19 @@ impl<'a> Painter<'a> {
         let _ = self.cr.fill();
     }
 
-    /// Radial ambient glow behind the active panel/media (Notchie `#glow`).
-    pub fn paint_ambient_glow(&self, cx: f32, cy: f32, radius: f32, color: Rgba) {
+    /// Radial ambient glow behind the active panel/media (Notchie `#glow`), clipped to `bounds`.
+    pub fn paint_ambient_glow(&self, bounds: RectF, radius: f32, cx: f32, cy: f32, glow_r: f32, color: Rgba) {
+        let _ = self.cr.save();
+        self.round_rect_path(bounds, radius);
+        self.cr.clip();
         let (r, g, b, _) = color.rgba_f64();
-        let grad = cairo::RadialGradient::new(cx as f64, cy as f64, 4.0, cx as f64, cy as f64, radius as f64);
+        let grad = cairo::RadialGradient::new(cx as f64, cy as f64, 4.0, cx as f64, cy as f64, glow_r as f64);
         grad.add_color_stop_rgba(0.0, r, g, b, 0.28);
         grad.add_color_stop_rgba(0.55, r, g, b, 0.10);
         grad.add_color_stop_rgba(1.0, r, g, b, 0.0);
         let _ = self.cr.set_source(&grad);
         let _ = self.cr.paint();
+        let _ = self.cr.restore();
     }
 
     pub fn draw_pixbuf_round(&self, r: RectF, radius: f32, pb: &gdk_pixbuf::Pixbuf) {

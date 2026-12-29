@@ -117,6 +117,7 @@ pub enum AppEvent {
     TogglePause,
     TogglePrivacy,
     AiReply(Result<String, String>),
+    BatteryStatus(Option<(u8, bool)>),
     StatusToast(String),
     #[allow(dead_code)]
     CallSignal(crate::call::CallSignal),
