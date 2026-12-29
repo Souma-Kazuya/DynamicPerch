@@ -662,14 +662,52 @@ impl PhoneBridge for KdeConnectBridge {
         let active = self.list_active_notifications(&call.device_id).ok()?;
 
         if let Some(pub_id) = &call.notif_public_id {
-            if !active.contains(pub_id) {
-                return Some(CallSignal::Ended {
-                    device_id: call.device_id.clone(),
-                    notif_public_id: Some(pub_id.clone()),
-                    reason: EndReason::NotificationRemoved,
-                });
+            if active.contains(pub_id) {
+                return None;
             }
-            return None;
+            // Before ending, check if Android replaced the incoming/old notification
+            // with an Ongoing call notification under a new ID.
+            let dialer_apps = self
+                .cfg
+                .read()
+                .map(|c| c.dialer_apps.clone())
+                .unwrap_or_default();
+            for pid in &active {
+                if call.retired_incoming_public_id.as_deref() == Some(pid.as_str()) {
+                    continue;
+                }
+                if let Ok(props) = self.get_notification_props(&call.device_id, pid) {
+                    let actions = self
+                        .notify_cache
+                        .lock()
+                        .map(|mut c| c.match_for(&props.title, &props.text, &props.ticker, Instant::now()))
+                        .unwrap_or_default();
+                    let kind = classify_call_notification(
+                        &props.app_name,
+                        &props.title,
+                        &props.text,
+                        &actions,
+                        &dialer_apps,
+                    );
+                    if matches!(kind, Some(CallNotifKind::Ongoing)) {
+                        return Some(CallSignal::BecameActive {
+                            device_id: call.device_id.clone(),
+                            device_name: call.device_name.clone(),
+                            contact_name: props.title,
+                            number: props.text,
+                            notif_public_id: Some(pid.clone()),
+                            notif_internal_id: props.internal_id,
+                            actions,
+                            source: CallSource::KdeNotification,
+                        });
+                    }
+                }
+            }
+            return Some(CallSignal::Ended {
+                device_id: call.device_id.clone(),
+                notif_public_id: Some(pub_id.clone()),
+                reason: EndReason::NotificationRemoved,
+            });
         }
 
         // If Active and notif_public_id is None (e.g. post-pickup), scan for ongoing dialer notification.

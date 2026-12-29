@@ -177,9 +177,10 @@ impl IslandState {
         let tr = self.call_tracker.apply(sig);
         if tr.entered_incoming() || tr.entered_active() {
             self.active_popup = None;
-        }
-        if tr.entered_incoming() {
+            self.peeking = false;
+            self.expanded = false;
             self.hover_enter_at = None;
+            self.hover_progress = 0.0;
         }
         if let Some(msg) = tr.toast() {
             self.toast = Some((msg.to_string(), Instant::now()));
@@ -615,6 +616,9 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                     CallState::Idle => {}
                 }
                 s.hits = hits;
+                if scaled {
+                    let _ = cr.restore();
+                }
                 return;
             }
 
@@ -1034,7 +1038,7 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
             s.pointer_inside = true;
             s.hover = Some((x as f32, y as f32));
             s.hover_leave_at = None;
-            if s.call_tracker.state().is_incoming()
+            if !s.call_tracker.state().is_idle()
                 || hit_test(&s.hits, x as f32, y as f32).is_some()
             {
                 s.hover_enter_at = None;
@@ -1054,7 +1058,7 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
             let dx = ((x as f32 - (r.x + r.w * 0.5)) / (r.w * 0.5).max(30.0)).clamp(-1.0, 1.0);
             let dy = ((y as f32 - (r.y + r.h * 0.5)) / (r.h * 0.5).max(20.0)).clamp(-1.0, 1.0);
             s.notchie_face.look_at(dx, dy);
-            if s.call_tracker.state().is_incoming()
+            if !s.call_tracker.state().is_idle()
                 || hit_test(&s.hits, x as f32, y as f32).is_some()
             {
                 s.hover_enter_at = None;
@@ -1605,13 +1609,14 @@ pub fn run(app: &gtk4::Application, args: &[String]) {
                 }
             }
 
-            // Hover-to-open
-            if s.call_tracker.state().is_incoming()
+            // Hover-to-open (suppressed while a call is incoming or active so the call stays on the notch)
+            if !s.call_tracker.state().is_idle()
                 || s.hover.is_some_and(|(hx, hy)| hit_test(&s.hits, hx, hy).is_some())
             {
                 s.hover_enter_at = None;
+                s.hover_progress = 0.0;
             }
-            if !s.expanded && !s.cfg.island.paused && !s.call_tracker.state().is_incoming() {
+            if !s.expanded && !s.cfg.island.paused && s.call_tracker.state().is_idle() {
                 if let Some(t) = s.hover_enter_at {
                     let delay_ms = s.cfg.island.hover_delay_ms.max(40) as f32;
                     let prog = (t.elapsed().as_secs_f32() * 1000.0 / delay_ms).clamp(0.0, 1.0);
